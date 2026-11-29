@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.text.InputType
@@ -15,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedDispatcher
 import io.github.mouse233.localsendkotlin.transfer.IncomingReceiveOptions
 import io.github.mouse233.localsendkotlin.transfer.IncomingTransferManager
 import io.github.mouse233.localsendkotlin.ui.FileTypeIcon
@@ -45,6 +47,12 @@ class ReceiveSettingsActivity : LocalizedActivity() {
         gallerySwitch.isChecked = intent.getBooleanExtra(EXTRA_SAVE_TO_GALLERY, false)
         buildFileRows()
         updateDirectoryLabel()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                ::finishWithOptions
+            )
+        }
     }
 
     private fun buildFileRows() {
@@ -121,6 +129,7 @@ class ReceiveSettingsActivity : LocalizedActivity() {
         finish()
     }
 
+    @SuppressLint("GestureBackNavigation") // Android 13 and later uses the window callback.
     @Deprecated("Legacy Activity back handling supports Android 5.0")
     override fun onBackPressed() {
         finishWithOptions()

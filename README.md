@@ -4,7 +4,7 @@
 
 An unofficial, lightweight native Android LocalSend client written in Kotlin. This project is not affiliated with or endorsed by the official LocalSend project. It aims to interoperate with the official LocalSend clients and provide secure file transfer on local networks, including older Android devices.
 
-> Current version: `v0.8.0-alpha`
+> Current stable version: `v1.0.0`
 >
 > The core workflow is usable, but compatibility across Android versions, vendor-specific background policies, and long-running transfers still needs more real-device validation.
 
@@ -56,7 +56,7 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
 | --- | --- |
 | Minimum Android version | Android 5.0 (API 21) |
 | Compile SDK | Android 16 (API 36) |
-| Target SDK | API 33 |
+| Target SDK | Android 16 (API 36) |
 | Java/Kotlin JVM | Java 8 language level; JDK 17 required for builds |
 | Default port | TCP/UDP `53317` |
 | Protocol | LocalSend v2; advertised protocol version `2.0` |
@@ -119,7 +119,7 @@ The implementation covers LocalSend v2 device information, device registration, 
 
 `GET /api/localsend/v2/info` returns `alias`, protocol `version`, optional `deviceModel` and `deviceType`, `fingerprint`, and `download` (`false`, because the browser download API is not implemented). This read-only query requires no receive PIN and does not register the caller. It uses the configured HTTP/HTTPS port; HTTPS retains the server's client-certificate requirement. The fingerprint is the SHA-256 hash of the server certificate in HTTPS mode, or the saved random device identity in HTTP mode. Clients verifying a trusted HTTPS device should compare the actual TLS certificate fingerprint with their saved value.
 
-The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows; complete conformance to all protocol requirements has not been verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`0.8.0-alpha`) and the advertised protocol version (`2.0`) are separate values.
+The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows. Complete conformance to all protocol requirements has yet to be verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`1.0.0`) and the advertised protocol version (`2.0`) are separate values.
 
 Protocol references:
 
@@ -138,9 +138,9 @@ LocalSend Kotlin is licensed under the [Apache License 2.0](LICENSE). Third-part
 - Resumable transfers are not implemented.
 - AP isolation, multicast filtering, or client isolation can prevent devices from communicating.
 
-## Project status
+## Reporting issues
 
-This is an Alpha project suitable for early-user testing. When reporting an issue, include the Android version, device model, both client versions, and reproducible steps.
+When reporting an issue, include the Android version, device model, both client versions, and steps to reproduce the issue.
 
 ## Contributors
 

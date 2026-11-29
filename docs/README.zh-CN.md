@@ -4,7 +4,7 @@
 
 一个使用 Kotlin 编写的非官方 Android LocalSend 客户端。本项目与原版 LocalSend 项目没有隶属、赞助或官方授权关系，目标是与原版客户端互操作，并支持在局域网内安全地发送和接收文件。
 
-> 当前版本：`v0.8.0-alpha`
+> 当前稳定版：`v1.0.0`
 >
 > 基本功能已经可以使用，但跨 Android 版本、不同厂商后台策略和长时间传输仍需要更多实机验证。
 
@@ -56,7 +56,7 @@
 | --- | --- |
 | 最低 Android 版本 | Android 5.0（API 21） |
 | 编译 SDK | Android 16（API 36） |
-| Target SDK | API 33 |
+| Target SDK | Android 16（API 36） |
 | Java/Kotlin JVM | Java 8 语言级别；构建必须使用 JDK 17 |
 | 默认端口 | TCP/UDP `53317` |
 | 协议 | LocalSend v2；对外声明的协议版本为 `2.0` |
@@ -119,7 +119,7 @@ app/build/outputs/apk/debug/app-debug.apk
 
 `GET /api/localsend/v2/info` 返回 `alias`、协议 `version`、可选的 `deviceModel` 和 `deviceType`、`fingerprint` 以及 `download`（目前为 `false`，因为尚未实现浏览器下载 API）。此只读查询无需接收 PIN，也不会注册调用方。接口使用设置中的 HTTP/HTTPS 端口；HTTPS 仍要求调用方提供客户端证书。HTTPS 模式的指纹为服务端证书的 SHA-256 哈希，HTTP 模式则使用已保存的随机设备标识。校验可信 HTTPS 设备时，客户端应将实际 TLS 证书指纹与已保存的指纹进行比较。
 
-下方 v2.2 规范作为实现参考。客户端已实现 v2 的主要发现和上传流程，尚未验证所有协议要求的完整符合性。浏览器下载 API 尚未实现，对外声明为 `download: false`。应用版本（`0.8.0-alpha`）与对外声明的协议版本（`2.0`）是两个独立的值。
+下方 v2.2 规范作为实现参考。客户端已实现 v2 的主要发现和上传流程，尚未验证所有协议要求的完整符合性。浏览器下载 API 尚未实现，对外声明为 `download: false`。应用版本（`1.0.0`）与对外声明的协议版本（`2.0`）是两个独立的值。
 
 协议参考文件：
 
@@ -138,9 +138,9 @@ LocalSend Kotlin 使用 [Apache License 2.0](../LICENSE) 发布。第三方依�
 - 尚未实现断点续传。
 - 如果网络启用了 AP 隔离、组播过滤或设备间客户端隔离，可能需要切换到允许设备互访的网络。
 
-## 项目状态
+## 问题反馈
 
-这是一个可供早期用户试用的 Alpha 项目。欢迎通过实际设备测试发现问题，并提供 Android 版本、设备型号、双方客户端版本和复现步骤。
+欢迎在实际设备上测试并反馈问题。请提供 Android 版本、设备型号、双方客户端版本和复现步骤。
 
 ## Contributors
 

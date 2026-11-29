@@ -1,0 +1,5 @@
+- First stable release of LocalSend Kotlin.
+- Targets Android 16. The minimum supported version is Android 5.0.
+- Fixed crashes when cleaning up partial files in custom receive folders.
+- Rejects incomplete device registration and upload requests, and ignores incomplete multicast announcements.
+- Stores new TLS keys and certificates as password-protected PKCS#12 entries.

@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Required only on Android 9 and lower for the public Download directory. -->
@@ -18,6 +19,7 @@
         android:name=".LocalSendApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -38,6 +40,7 @@
         <service
             android:name=".transfer.TransferService"
             android:exported="false"
+            android:foregroundServiceType="connectedDevice"
             android:stopWithTask="true" />
         <service
             android:name=".quicksettings.QuickSettingsTileService"

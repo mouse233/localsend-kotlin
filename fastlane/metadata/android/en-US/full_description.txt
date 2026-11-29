@@ -26,4 +26,4 @@ Storage:
 
 Current limitations include a less polished transfer queue interface, no browser-link receiving, no multi-threaded transfers, no large-file performance optimizations, and no resumable transfers. Android 4.x is not supported.
 
-This is an Alpha project suitable for early-user testing. When reporting an issue, include the Android version, device model, both client versions, and reproducible steps.
+When reporting an issue, include the Android version, device model, both client versions, and steps to reproduce the issue.
