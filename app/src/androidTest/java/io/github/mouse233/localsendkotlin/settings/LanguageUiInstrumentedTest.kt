@@ -175,7 +175,8 @@ class LanguageUiInstrumentedTest {
     }
 
     private fun saveScreenshot(name: String) {
-        val file = File(context.getExternalFilesDir(null), "i18n-$name.png")
+        val directory = context.getExternalFilesDir(null) ?: context.filesDir
+        val file = File(directory, "i18n-$name.png")
         file.outputStream().use { output ->
             requireNotNull(instrumentation.uiAutomation.takeScreenshot()).apply {
                 compress(Bitmap.CompressFormat.PNG, 100, output)
