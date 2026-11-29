@@ -1,5 +1,37 @@
 # Changelog
 
+## [v1.0.0] - 2026-11-29
+
+The first stable release of LocalSend Kotlin.
+
+### Changed
+
+- Target Android 16 (API 36) with Android 5.0 (API 21) as the minimum supported version.
+- Store newly generated TLS private keys and certificates as password-protected PKCS#12 entries.
+- Run Android 5.0 compatibility tests with hardware acceleration and save test screenshots to internal storage when external storage is unavailable.
+
+### Fixed
+
+- Clean up partial files in custom receive folders without crashing when a transfer is cancelled or its checksum fails.
+- Reject registration and upload requests with missing required fields, and ignore incomplete multicast announcements so device discovery keeps working.
+
+## 中文说明
+
+### v1.0.0（2026-11-29）
+
+LocalSend Kotlin 的首个正式版。
+
+#### 调整
+
+- 目标 SDK 升至 Android 16（API 36），最低支持 Android 5.0（API 21）。
+- 新生成的 TLS 私钥和证书以受密码保护的 PKCS#12 条目保存。
+- Android 5.0 兼容性测试启用硬件加速。外部存储不可用时，测试截图改存应用内部目录。
+
+#### 修复
+
+- 修复在自定义接收目录中清理未完成文件时可能崩溃的问题，覆盖取消传输和校验失败的情况。
+- 拒绝缺少必填字段的注册和上传请求，并忽略字段不完整的组播公告，避免设备发现停止刷新。
+
 ## [v0.8.0-alpha] - 2026-10-15
 
 ### Added

@@ -3,6 +3,7 @@ package io.github.mouse233.localsendkotlin
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.Manifest
+import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.AlertDialog
 import android.content.ClipData
@@ -35,6 +36,8 @@ import android.widget.PopupMenu
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -77,6 +80,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     private var selectedFiles: List<Uri> = emptyList()
     private var selectedMessageText: String? = null
     private var contentMenuOpen = false
+    private var contentMenuBackCallback: OnBackInvokedCallback? = null
     private var appliedLanguage: String? = null
     private var transferService: TransferService? = null
     private var bound = false
@@ -232,6 +236,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     }
 
     @Suppress("DEPRECATION")
+    @SuppressLint("GestureBackNavigation") // Android 13 and later uses the window callback.
     @Deprecated("Legacy Activity back handling supports Android 5.0")
     override fun onBackPressed() {
         if (contentMenuOpen) {
@@ -603,6 +608,19 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
 
     private fun setContentActionMenuOpen(open: Boolean) {
         contentMenuOpen = open
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (open) {
+                val callback = OnBackInvokedCallback { closeContentActionMenu() }
+                contentMenuBackCallback = callback
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback
+                )
+            } else {
+                contentMenuBackCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+                contentMenuBackCallback = null
+            }
+        }
         cancelContentActionItemAnimations()
         contentActionFab.animate().cancel()
         contentActionFab.animate().setListener(null)
