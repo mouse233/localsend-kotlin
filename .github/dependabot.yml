@@ -16,6 +16,9 @@ updates:
     ignore:
       - dependency-name: "androidx.core:core-ktx"
         versions: [ "[1.18.0,)" ]
+      # Gson 2.15+ requires minSdk 24.
+      - dependency-name: "com.google.code.gson:gson"
+        versions: [ "[2.15.0,)" ]
     groups:
       gradle-non-major:
         patterns: [ "*" ]
