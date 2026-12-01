@@ -2,7 +2,7 @@
 agp = "9.5.3"
 coreKtx = "1.17.0"
 recyclerview = "1.4.0"
-gson = "2.15.0"
+gson = "2.14.0"
 nanhttpd = "2.3.1"
 okhttp = "5.5.1"
 bouncycastle = "1.70"

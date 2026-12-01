@@ -36,7 +36,11 @@ check(releaseSigningEnabled || releaseSigningValues.all { it.isNullOrBlank() }) 
 
 android {
     namespace = "io.github.mouse233.localsendkotlin"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 0
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.mouse233.localsendkotlin"

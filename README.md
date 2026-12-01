@@ -38,12 +38,12 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
 
 ## Technology stack
 
-- Android Gradle Plugin 9.3.2, Gradle 9.7.1, and AGP built-in Kotlin (2.2.x)
-- Android SDK API 36; AndroidX Core KTX 1.17.0 and RecyclerView 1.4.0
+- Android Gradle Plugin 9.5.3, Gradle 9.9.3, and AGP built-in Kotlin (2.2.x)
+- Android SDK API 37.0; AndroidX Core KTX 1.17.0 and RecyclerView 1.4.0
 - Classic Android Views/XML layouts
 - Activity, RecyclerView, and the system file picker
 - Gradle Kotlin DSL
-- OkHttp 5.4: HTTPS requests and streaming uploads
+- OkHttp 5.5.1: HTTPS requests and streaming uploads
 - NanoHTTPD: embedded HTTP/HTTPS server
 - Gson 2.14: LocalSend JSON encoding and decoding
 - Bouncy Castle: TLS certificates and cryptography
@@ -55,7 +55,7 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
 | Item | Current setting |
 | --- | --- |
 | Minimum Android version | Android 5.0 (API 21) |
-| Compile SDK | Android 16 (API 36) |
+| Compile SDK | Android 17 (API 37.0) |
 | Target SDK | Android 16 (API 36) |
 | Java/Kotlin JVM | Java 8 language level; JDK 17 required for builds |
 | Default port | TCP/UDP `53317` |
@@ -70,7 +70,7 @@ Both devices must be on the same local network. Guest networks, AP/client isolat
 Requirements:
 
 - Android Studio (a recent stable release is recommended)
-- Android SDK Platform 36
+- Android SDK Platform 37.0
 - JDK 17
 
 From the project root:
