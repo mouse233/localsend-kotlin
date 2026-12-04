@@ -11,8 +11,10 @@ import androidx.recyclerview.widget.RecyclerView
 import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
 import io.github.mouse233.localsendkotlin.model.TransferSession
+import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.model.groupTransferSessions
 import io.github.mouse233.localsendkotlin.model.isCancelled
+import io.github.mouse233.localsendkotlin.model.isFinishedTransferSession
 
 class ActiveTransferAdapter(
     private val onCancelFile: (String, String) -> Unit,
@@ -34,11 +36,15 @@ class ActiveTransferAdapter(
         }
     }
 
-    fun submitFiles(newFiles: List<ActiveTransferFile>) {
-        val oldRows = rows.toList()
-        val newRows = groupTransferSessions(newFiles).flatMap { session ->
+    /** Returns whether the list contains a completed session. */
+    fun submitFiles(newFiles: List<ActiveTransferFile>, sortOrder: TransferSortOrder): Boolean {
+        val sessions = groupTransferSessions(newFiles, sortOrder)
+        val canClearHistory = sessions.any { it.files.isFinishedTransferSession() }
+        val newRows = sessions.flatMap { session ->
             listOf(Row.Header(session)) + session.files.map { Row.File(it) }
         }
+        if (rows == newRows) return canClearHistory
+        val oldRows = rows.toList()
         val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
             override fun getOldListSize() = oldRows.size
             override fun getNewListSize() = newRows.size
@@ -48,6 +54,7 @@ class ActiveTransferAdapter(
         rows.clear()
         rows.addAll(newRows)
         diff.dispatchUpdatesTo(this)
+        return canClearHistory
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {

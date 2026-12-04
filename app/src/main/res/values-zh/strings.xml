@@ -133,7 +133,13 @@
     <string name="view_transfers">查看传输</string>
     <string name="transfer_center">传输中心</string>
     <string name="transfer_center_active">传输进行中</string>
-    <string name="transfer_center_empty">当前没有活动传输</string>
+    <string name="transfer_center_empty">暂无传输记录</string>
+    <string name="transfer_sort_order">传输排序</string>
+    <string name="transfer_sort_newest_first">最新在前</string>
+    <string name="transfer_sort_oldest_first">最早在前</string>
+    <string name="transfer_clear_history">清空历史</string>
+    <string name="transfer_clear_history_title">清空传输历史？</string>
+    <string name="transfer_clear_history_message">将移除传输中心里已成功、已失败和已取消的会话记录。</string>
     <string name="transfer_session_sending">发送会话</string>
     <string name="transfer_checksum_progress">正在计算校验和（%1$d/%2$d）</string>
     <string name="transfer_session_receiving">接收会话</string>

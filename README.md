@@ -106,6 +106,8 @@ The project can also be opened in Android Studio and run with the `app` configur
 5. Accept the confirmation dialog on the receiving device.
 6. Monitor the progress and tap **Cancel** if needed. Completed received files appear in **History**.
 
+**View transfers** opens the Transfer center. Send and receive sessions are sorted by when they started, with the newest first by default. You can change the order in the Transfer center or Settings. **Clear history** removes finished sessions from the Transfer center, including successful, failed, and cancelled sessions.
+
 The **Refresh** button clears the current device list and sends another device multicast announcement. It is useful after connecting to Wi-Fi or when you want a fresh nearby-device scan.
 
 ## File storage and permissions

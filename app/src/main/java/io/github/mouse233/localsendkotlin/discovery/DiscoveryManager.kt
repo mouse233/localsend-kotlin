@@ -148,8 +148,8 @@ class DiscoveryManager(
                 onFileReceiveCancelled = { sessionId, fileId, fileName, sessionComplete ->
                     mainHandler.post { listener.onFileReceiveCancelled(sessionId, fileId, fileName, sessionComplete) }
                 },
-                onFileReceived = { sessionId, fileId, file, sessionComplete ->
-                    mainHandler.post { listener.onFileReceived(sessionId, fileId, file, sessionComplete) }
+                onFileReceived = { sessionId, fileId, file, sessionComplete, senderAlias ->
+                    mainHandler.post { listener.onFileReceived(sessionId, fileId, file, sessionComplete, senderAlias) }
                 }
             )
             incomingTransfers = transferManager

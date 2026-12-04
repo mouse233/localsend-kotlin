@@ -34,6 +34,26 @@
             android:textSize="20sp"
             android:textStyle="bold" />
 
+        <ImageButton
+            android:id="@+id/transfer_center_sort"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/transfer_sort_order"
+            android:padding="12dp"
+            android:src="@drawable/ic_sort"
+            android:tint="@android:color/white" />
+
+        <ImageButton
+            android:id="@+id/transfer_center_clear_history"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/transfer_clear_history"
+            android:padding="12dp"
+            android:src="@drawable/ic_delete"
+            android:tint="@android:color/white" />
+
     </LinearLayout>
 
     <TextView

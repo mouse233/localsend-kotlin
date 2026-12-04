@@ -1,25 +1,52 @@
 package io.github.mouse233.localsendkotlin.model
 
+import io.github.mouse233.localsendkotlin.model.ActiveTransferFile.Direction
+import io.github.mouse233.localsendkotlin.model.ActiveTransferFile.Status
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TransferSessionTest {
     @Test
-    fun groupsFilesByDirectionAndSessionInFirstSeenOrder() {
-        val files = listOf(
-            ActiveTransferFile("receive", "a", "a.txt", 1L, 2L, ActiveTransferFile.Status.TRANSFERRING),
-            ActiveTransferFile("send", "b", "b.txt", 0L, 4L, ActiveTransferFile.Status.WAITING, ActiveTransferFile.Direction.OUTGOING),
-            ActiveTransferFile("receive", "c", "c.txt", 0L, 3L, ActiveTransferFile.Status.WAITING),
-            ActiveTransferFile("send", "d", "d.txt", 4L, 4L, ActiveTransferFile.Status.COMPLETED, ActiveTransferFile.Direction.OUTGOING)
+    fun sortsMixedSessionsByStartSequenceRegardlessOfSnapshotOrder() {
+        val first = ActiveTransferFile("send-a", "a", "a.txt", 4L, 4L, Status.COMPLETED, 1, Direction.OUTGOING)
+        val receive = ActiveTransferFile("receive-b", "b", "b.txt", 1L, 2L, Status.TRANSFERRING, 2)
+        val sameReceive = ActiveTransferFile("receive-b", "c", "c.txt", 0L, 3L, Status.WAITING, 2)
+        val last = ActiveTransferFile("send-c", "d", "d.txt", 0L, 4L, Status.WAITING, 3, Direction.OUTGOING)
+
+        val live = listOf(first, receive, sameReceive, last)
+        val restored = listOf(receive, sameReceive, first, last)
+
+        for (snapshot in listOf(live, restored)) {
+            val newestFirst = groupTransferSessions(snapshot, TransferSortOrder.NEWEST_FIRST)
+            val oldestFirst = groupTransferSessions(snapshot, TransferSortOrder.OLDEST_FIRST)
+            assertEquals(listOf("send-c", "receive-b", "send-a"), newestFirst.map { it.sessionId })
+            assertEquals(newestFirst.reversed(), oldestFirst)
+            assertEquals(listOf("b.txt", "c.txt"), newestFirst[1].files.map { it.fileName })
+        }
+    }
+
+    @Test
+    fun clearingOnlyRemovesWholeFinishedSessions() {
+        fun file(session: String, id: String, status: Status) = ActiveTransferFile(session, id, id, 0, 1, status, 1)
+        val mixed = mapOf(
+            "done" to file("mixed", "done", Status.COMPLETED),
+            "waiting" to file("mixed", "waiting", Status.WAITING),
+            "sending" to file("mixed", "sending", Status.TRANSFERRING)
+        )
+        val sessions = linkedMapOf(
+            "success" to mapOf("a" to file("success", "a", Status.COMPLETED)),
+            "failed" to mapOf("b" to file("failed", "b", Status.FAILED)),
+            "cancelled" to mapOf("c" to file("cancelled", "c", Status.CANCELLED)),
+            "finalizing" to mapOf("d" to file("finalizing", "d", Status.COMPLETED)),
+            "mixed" to mixed
         )
 
-        val sessions = groupTransferSessions(files)
-
-        assertEquals(listOf("receive", "send"), sessions.map { it.sessionId })
-        assertEquals(listOf("a.txt", "c.txt"), sessions[0].files.map { it.fileName })
-        assertEquals(listOf("b.txt", "d.txt"), sessions[1].files.map { it.fileName })
-        assertEquals(ActiveTransferFile.Direction.OUTGOING, sessions[1].direction)
+        assertEquals(setOf("success", "failed", "cancelled"), removeFinishedTransferSessions(sessions, setOf("finalizing")))
+        assertEquals(setOf("finalizing", "mixed"), sessions.keys)
+        assertEquals(mixed, sessions["mixed"])
+        assertEquals(setOf("finalizing"), removeFinishedTransferSessions(sessions))
+        assertTrue(removeFinishedTransferSessions(sessions).isEmpty())
     }
 
     @Test
@@ -28,12 +55,12 @@ class TransferSessionTest {
             "session",
             ActiveTransferFile.Direction.INCOMING,
             listOf(
-                ActiveTransferFile("session", "a", "a.txt", 2L, 2L, ActiveTransferFile.Status.CANCELLED),
-                ActiveTransferFile("session", "b", "b.txt", 0L, 3L, ActiveTransferFile.Status.COMPLETED)
+                ActiveTransferFile("session", "a", "a.txt", 2L, 2L, Status.CANCELLED, 1),
+                ActiveTransferFile("session", "b", "b.txt", 0L, 3L, Status.COMPLETED, 1)
             )
         )
         val stillActive = cancelled.copy(files = cancelled.files + ActiveTransferFile(
-            "session", "c", "c.txt", 0L, 4L, ActiveTransferFile.Status.WAITING
+            "session", "c", "c.txt", 0L, 4L, Status.WAITING, 1
         ))
 
         assertEquals(true, cancelled.isCancelled())
@@ -45,14 +72,14 @@ class TransferSessionTest {
         val oldSession = linkedMapOf(
             "old-file" to ActiveTransferFile(
                 "old", "old-file", "old.txt", 1L, 2L,
-                ActiveTransferFile.Status.FAILED,
+                Status.FAILED, 1,
                 ActiveTransferFile.Direction.OUTGOING
             )
         )
         val currentSession = linkedMapOf(
             "current-file" to ActiveTransferFile(
                 "current", "current-file", "current.txt", 0L, 4L,
-                ActiveTransferFile.Status.TRANSFERRING,
+                Status.TRANSFERRING, 2,
                 ActiveTransferFile.Direction.OUTGOING
             )
         )
@@ -68,6 +95,7 @@ class TransferSessionTest {
         assertEquals(ActiveTransferFile.Status.FAILED, queues["old"]!!["old-file"]!!.status)
         assertEquals(ActiveTransferFile.Status.COMPLETED, queues["current"]!!["current-file"]!!.status)
         assertEquals(4L, queues["current"]!!["current-file"]!!.receivedBytes)
+        assertEquals(2L, updated.single().sessionSequence)
     }
 
     @Test
@@ -76,12 +104,12 @@ class TransferSessionTest {
             "current" to linkedMapOf(
                 "done" to ActiveTransferFile(
                     "current", "done", "done.txt", 3L, 3L,
-                    ActiveTransferFile.Status.COMPLETED,
+                    Status.COMPLETED, 1,
                     ActiveTransferFile.Direction.OUTGOING
                 ),
                 "cancelled" to ActiveTransferFile(
                     "current", "cancelled", "cancelled.txt", 1L, 5L,
-                    ActiveTransferFile.Status.CANCELLED,
+                    Status.CANCELLED, 1,
                     ActiveTransferFile.Direction.OUTGOING
                 )
             )

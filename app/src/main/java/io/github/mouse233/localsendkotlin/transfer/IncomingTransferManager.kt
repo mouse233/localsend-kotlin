@@ -21,7 +21,7 @@ class IncomingTransferManager(
     private val onTransferCancelRequested: (DeviceInfo, String, String) -> Unit,
     private val onFileProgress: (String, String, String, Long, Long) -> Unit,
     private val onFileReceiveCancelled: (String, String, String, Boolean) -> Unit,
-    private val onFileReceived: (String, String, ReceivedFile, Boolean) -> Unit
+    private val onFileReceived: (sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean, senderAlias: String) -> Unit
 ) {
     private val fileStore = IncomingFileStore(context)
     private val settings = AppSettings(context)
@@ -130,7 +130,7 @@ class IncomingTransferManager(
         val sessionComplete = sessions[sessionId]?.files?.values?.all { it.completed || it.cancelled } == true
         if (sessionComplete) sessions.remove(sessionId)
         if (sessionComplete && activeSessionId == sessionId) activeSessionId = null
-        onFileReceived(sessionId, fileId, target.destination.file, sessionComplete)
+        onFileReceived(sessionId, fileId, target.destination.file, sessionComplete, session.info.alias)
         return WriteResult.COMPLETED
     }
 

@@ -3,9 +3,11 @@ package io.github.mouse233.localsendkotlin.settings
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.edit
 import com.google.gson.Gson
 import io.github.mouse233.localsendkotlin.model.FavoriteDevice
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
+import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
 import java.util.UUID
 
@@ -50,6 +52,14 @@ class AppSettings(context: Context) {
 
     fun setKeepScreenAwakeDuringTransfer(enabled: Boolean) {
         preferences.edit().putBoolean(KEEP_SCREEN_AWAKE_KEY, enabled).apply()
+    }
+
+    fun transferSortOrder(): TransferSortOrder =
+        if (preferences.getBoolean(TRANSFER_OLDEST_FIRST_KEY, false)) TransferSortOrder.OLDEST_FIRST
+        else TransferSortOrder.NEWEST_FIRST
+
+    fun setTransferSortOrder(order: TransferSortOrder) {
+        preferences.edit { putBoolean(TRANSFER_OLDEST_FIRST_KEY, order == TransferSortOrder.OLDEST_FIRST) }
     }
 
     fun themeColor(): String = ThemeColorPreset.fromId(preferences.getString(THEME_COLOR_KEY, null)).id
@@ -253,6 +263,7 @@ class AppSettings(context: Context) {
         const val DEVICE_MODEL_KEY = "device_model"
         const val HIDE_IPV6_BIND_ADDRESSES_KEY = "hide_ipv6_bind_addresses"
         const val KEEP_SCREEN_AWAKE_KEY = "keep_screen_awake_during_transfer"
+        const val TRANSFER_OLDEST_FIRST_KEY = "transfer_oldest_first"
         const val THEME_COLOR_KEY = "theme_color"
         const val DARK_MODE_KEY = "dark_mode"
         const val LANGUAGE_KEY = "language"
