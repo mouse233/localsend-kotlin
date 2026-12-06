@@ -74,6 +74,11 @@ class SettingsActivity : LocalizedActivity() {
             setOnCheckedChangeListener { _, checked -> settings.setHideIpv6BindAddresses(checked) }
         }
         findViewById<android.view.View>(R.id.hide_ipv6_row).setOnClickListener { hideIpv6Switch.toggle() }
+        val openTransferCenterSwitch = findViewById<Switch>(R.id.open_transfer_center_when_sending_switch).apply {
+            isChecked = settings.openTransferCenterWhenSending()
+            setOnCheckedChangeListener { _, checked -> settings.setOpenTransferCenterWhenSending(checked) }
+        }
+        findViewById<View>(R.id.open_transfer_center_when_sending_row).setOnClickListener { openTransferCenterSwitch.toggle() }
         val keepScreenAwakeSwitch = findViewById<Switch>(R.id.keep_screen_awake_switch).apply {
             isChecked = settings.keepScreenAwakeDuringTransfer()
             setOnCheckedChangeListener { _, checked ->
@@ -426,7 +431,7 @@ class SettingsActivity : LocalizedActivity() {
             settings.deviceName(),
             deviceTypeLabel(settings.deviceType()),
             settings.deviceModel()
-        ).replace("\n", getString(R.string.settings_device_information_separator))
+        )
         languageValue.text = when (settings.language()) {
             AppLocale.CHINESE -> getString(R.string.language_chinese)
             AppLocale.ENGLISH -> getString(R.string.language_english)

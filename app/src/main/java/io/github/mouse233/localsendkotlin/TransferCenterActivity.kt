@@ -15,6 +15,7 @@ import androidx.recyclerview.widget.RecyclerView
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
 import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
+import io.github.mouse233.localsendkotlin.model.TransferSession
 import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.transfer.IncomingReceiveOptions
@@ -34,7 +35,7 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
     private var sortOrder = TransferSortOrder.NEWEST_FIRST
     private val adapter = ActiveTransferAdapter(
         onCancelFile = { sessionId, fileId -> transferService?.cancelIncomingFile(sessionId, fileId) },
-        onCancelSession = { confirmCancelSession() }
+        onCancelSession = ::confirmCancelSession
     )
     private var transferService: TransferService? = null
     private var bound = false
@@ -215,12 +216,17 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
             .also { ThemeColors.apply(it) }
     }
 
-    private fun confirmCancelSession() {
+    private fun confirmCancelSession(session: TransferSession) {
         AlertDialog.Builder(this)
-            .setTitle(R.string.cancel_all_transfers_title)
-            .setMessage(R.string.cancel_all_transfers_message)
+            .setTitle(R.string.cancel_transfer_session_title)
+            .setMessage(R.string.cancel_transfer_session_message)
             .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.cancel_transfer) { _, _ -> transferService?.cancelCurrent() }
+            .setPositiveButton(R.string.cancel_transfer) { _, _ ->
+                when (session.direction) {
+                    ActiveTransferFile.Direction.OUTGOING -> transferService?.cancelOutgoingSession(session.sessionId)
+                    ActiveTransferFile.Direction.INCOMING -> transferService?.cancelIncomingSession(session.sessionId)
+                }
+            }
             .create()
             .also { it.show(); ThemeColors.apply(it) }
     }
