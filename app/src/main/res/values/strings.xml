@@ -1,8 +1,8 @@
 <resources>
     <string name="shared_file">Shared file</string><string name="file_size_unknown">Size unknown</string><string name="remove_pending_file">Remove from queue</string><string name="pending_send_title">Queue</string><string name="pending_send_summary">%1$d files in queue</string><string name="pending_send_summary_with_size">%1$d files in queue · %2$s</string><string name="view_pending_files">View</string><string name="clear_pending_files">Clear</string><string name="view_transfers">View transfers</string><string name="transfer_center">Transfer center</string><string name="transfer_center_active">Transfer in progress</string><string name="transfer_checksum_progress">Calculating checksums (%1$d/%2$d)</string><string name="transfer_center_empty">No transfers yet</string><string name="transfer_session_sending">Sending session</string><string name="transfer_session_receiving">Receiving session</string><string name="transfer_session_summary">%1$d files · %2$s / %3$s</string><string name="transfer_session_summary_unknown">%1$d files</string><string name="transfer_progress_bytes">%1$s / %2$s</string><string name="transfer_progress_bytes_unknown">Processed %1$s</string><string name="cancel_all_transfers_title">Cancel all transfers?</string><string name="cancel_all_transfers_message">Current transfers will be cancelled. Completed files are not affected.</string>
-    <string name="transfer_sort_order">Transfer order</string>
-    <string name="transfer_sort_newest_first">Newest first</string>
-    <string name="transfer_sort_oldest_first">Oldest first</string>
+    <string name="transfer_sort_order">Transfer sort order</string>
+    <string name="transfer_sort_newest_first">Newest to oldest</string>
+    <string name="transfer_sort_oldest_first">Oldest to newest</string>
     <string name="transfer_clear_history">Clear history</string>
     <string name="transfer_clear_history_title">Clear transfer history?</string>
     <string name="transfer_clear_history_message">Remove successful, failed, and cancelled sessions from Transfer center.</string>

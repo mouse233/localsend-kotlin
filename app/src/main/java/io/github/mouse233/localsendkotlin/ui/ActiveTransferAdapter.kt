@@ -1,12 +1,17 @@
 package io.github.mouse233.localsendkotlin.ui
 
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.drawable.GradientDrawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
@@ -22,6 +27,45 @@ class ActiveTransferAdapter(
 ) : RecyclerView.Adapter<ActiveTransferAdapter.ViewHolder>() {
     private val rows = mutableListOf<Row>()
     private val checksumProgress = LinkedHashMap<String, ChecksumProgress>()
+
+    fun sessionCardDecoration(context: Context): RecyclerView.ItemDecoration {
+        val dark = ThemeColors.isDark(context)
+        val borderColor = if (dark) R.color.dark_item_border else R.color.item_border
+        val density = context.resources.displayMetrics.density
+        val radius = (10 * density).toInt()
+        val background = GradientDrawable().apply {
+            cornerRadius = radius.toFloat()
+            setColor(ContextCompat.getColor(context, if (dark) R.color.dark_surface else android.R.color.white))
+            setStroke(density.toInt().coerceAtLeast(1), ContextCompat.getColor(context, borderColor))
+        }
+
+        // Draw a single card behind each visible session while recycling individual file rows.
+        return object : RecyclerView.ItemDecoration() {
+            override fun onDraw(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
+                val layout = parent.layoutManager as LinearLayoutManager
+                val firstVisible = layout.findFirstVisibleItemPosition()
+                if (firstVisible == RecyclerView.NO_POSITION) return
+                val lastVisible = layout.findLastVisibleItemPosition().coerceAtMost(rows.lastIndex)
+
+                var start = firstVisible
+                while (start <= lastVisible) {
+                    var end = start
+                    while (end < lastVisible && rows[end + 1] is Row.File) end++
+
+                    val top = layout.findViewByPosition(start)
+                    val bottom = layout.findViewByPosition(end)
+                    if (top != null && bottom != null) {
+                        // Offscreen rows continue past the viewport without a rounded edge.
+                        val topEdge = if (rows[start] is Row.Header) top.top else top.top - radius
+                        val bottomEdge = if (rows.getOrNull(end + 1) is Row.File) bottom.bottom + radius else bottom.bottom
+                        background.setBounds(top.left, topEdge, bottom.right, bottomEdge)
+                        background.draw(canvas)
+                    }
+                    start = end + 1
+                }
+            }
+        }
+    }
 
     fun setChecksumProgress(sessionId: String, current: Int, total: Int) {
         checksumProgress[sessionId] = ChecksumProgress(current, total)

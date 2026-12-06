@@ -127,7 +127,8 @@ class TransferCenterInstrumentedTest {
                 service.onIncomingSessionPrepared("finished", receiveRequest("finished.txt"))
                 service.onFileReceiveCancelled("finished", "finished.txt", "finished.txt", sessionComplete = true)
             }
-            for ((language, oldestFirst) in listOf(AppLocale.ENGLISH to "Oldest first", AppLocale.CHINESE to "最早在前")) {
+            for ((language, oldestFirst) in listOf(AppLocale.ENGLISH to "Oldest to newest", AppLocale.CHINESE to "最早在前")) {
+                val sortTitle = if (language == AppLocale.ENGLISH) "Transfer sort order" else "传输排序方式"
                 settings.setLanguage(language)
                 settings.setTransferSortOrder(TransferSortOrder.NEWEST_FIRST)
                 ActivityScenario.launch(TransferCenterActivity::class.java).use {
@@ -137,11 +138,14 @@ class TransferCenterInstrumentedTest {
                     assertFullText(AppLocale.text(context, R.string.transfer_clear_history))
                     onView(withId(android.R.id.button2)).perform(click())
                     onView(withId(R.id.transfer_center_sort)).perform(click())
+                    assertFullText(sortTitle)
+                    if (language == AppLocale.ENGLISH) assertFullText("Newest to oldest")
                     assertFullText(oldestFirst)
                     onView(withText(oldestFirst)).perform(click())
                 }
                 ActivityScenario.launch(SettingsActivity::class.java).use {
                     onView(withId(R.id.transfer_sort_order_row)).perform(scrollTo())
+                    assertFullText(sortTitle)
                     onView(withId(R.id.transfer_sort_order_value)).check(matches(withText(oldestFirst)))
                     assertFullText(oldestFirst)
                     onView(withId(R.id.transfer_sort_order_row)).perform(click())

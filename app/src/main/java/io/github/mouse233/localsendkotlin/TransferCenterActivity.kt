@@ -72,6 +72,7 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
         list = findViewById<RecyclerView>(R.id.transfer_center_list).apply {
             layoutManager = LinearLayoutManager(this@TransferCenterActivity)
             adapter = this@TransferCenterActivity.adapter
+            addItemDecoration(this@TransferCenterActivity.adapter.sessionCardDecoration(context))
             itemAnimator = null
         }
         refresh()
