@@ -54,6 +54,12 @@ class AppSettings(context: Context) {
         preferences.edit().putBoolean(KEEP_SCREEN_AWAKE_KEY, enabled).apply()
     }
 
+    fun openTransferCenterWhenSending(): Boolean = preferences.getBoolean(OPEN_TRANSFER_CENTER_WHEN_SENDING_KEY, true)
+
+    fun setOpenTransferCenterWhenSending(enabled: Boolean) {
+        preferences.edit { putBoolean(OPEN_TRANSFER_CENTER_WHEN_SENDING_KEY, enabled) }
+    }
+
     fun transferSortOrder(): TransferSortOrder =
         if (preferences.getBoolean(TRANSFER_OLDEST_FIRST_KEY, false)) TransferSortOrder.OLDEST_FIRST
         else TransferSortOrder.NEWEST_FIRST
@@ -263,6 +269,7 @@ class AppSettings(context: Context) {
         const val DEVICE_MODEL_KEY = "device_model"
         const val HIDE_IPV6_BIND_ADDRESSES_KEY = "hide_ipv6_bind_addresses"
         const val KEEP_SCREEN_AWAKE_KEY = "keep_screen_awake_during_transfer"
+        const val OPEN_TRANSFER_CENTER_WHEN_SENDING_KEY = "open_transfer_center_when_sending"
         const val TRANSFER_OLDEST_FIRST_KEY = "transfer_oldest_first"
         const val THEME_COLOR_KEY = "theme_color"
         const val DARK_MODE_KEY = "dark_mode"

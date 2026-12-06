@@ -1,0 +1,5 @@
+- The Transfer center groups files by session, shows start times, and supports sorting and clearing finished sessions.
+- Queued sends appear while an earlier send waits for confirmation. You can cancel a send while waiting for the receiver.
+- Settings can open the Transfer center automatically when sending.
+- The receive prompt groups settings and device verification under Receive options.
+- The in-app changelog supports Markdown in English and Simplified Chinese.

@@ -4,11 +4,13 @@
 
 An unofficial, lightweight native Android LocalSend client written in Kotlin. This project is not affiliated with or endorsed by the official LocalSend project. It aims to interoperate with the official LocalSend clients and provide secure file transfer on local networks, including older Android devices.
 
-> Current stable version: `v1.0.0`
+> Current stable version: `v1.0.1`
 >
 > The core workflow is usable, but compatibility across Android versions, vendor-specific background policies, and long-running transfers still needs more real-device validation.
 
 <a href="https://github.com/mouse233/localsend-kotlin/releases/latest"><img src="https://raw.githubusercontent.com/rubenpgrady/get-it-on-github/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>&nbsp;&nbsp;<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.mouse233.localsendkotlin%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmouse233%2Flocalsend-kotlin%22%2C%22author%22%3A%22mouse233%22%2C%22name%22%3A%22LocalSend%20Kotlin%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Atrue%2C%5C%22versionDetection%5C%22%3Atrue%7D%22%7D"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>&nbsp;&nbsp;<a href="https://f-droid.org/packages/io.github.mouse233.localsendkotlin/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="60"></a>
+
+<img src="docs/images/app-overview.jpg" alt="LocalSend Kotlin home screen, Transfer center, and Settings" width="600">
 
 ## Implemented
 
@@ -121,7 +123,7 @@ The implementation covers LocalSend v2 device information, device registration, 
 
 `GET /api/localsend/v2/info` returns `alias`, protocol `version`, optional `deviceModel` and `deviceType`, `fingerprint`, and `download` (`false`, because the browser download API is not implemented). This read-only query requires no receive PIN and does not register the caller. It uses the configured HTTP/HTTPS port; HTTPS retains the server's client-certificate requirement. The fingerprint is the SHA-256 hash of the server certificate in HTTPS mode, or the saved random device identity in HTTP mode. Clients verifying a trusted HTTPS device should compare the actual TLS certificate fingerprint with their saved value.
 
-The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows. Complete conformance to all protocol requirements has yet to be verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`1.0.0`) and the advertised protocol version (`2.0`) are separate values.
+The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows. Complete conformance to all protocol requirements has yet to be verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`1.0.1`) and the advertised protocol version (`2.0`) are separate values.
 
 Protocol references:
 

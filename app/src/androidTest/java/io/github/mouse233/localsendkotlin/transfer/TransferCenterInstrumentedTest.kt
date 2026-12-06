@@ -1,12 +1,15 @@
 package io.github.mouse233.localsendkotlin.transfer
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.text.format.DateFormat
@@ -20,10 +23,13 @@ import androidx.core.view.children
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.UiController
+import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.hasDescendant
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isEnabled
@@ -31,10 +37,14 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withParent
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import fi.iki.elonen.NanoHTTPD
 import io.github.mouse233.localsendkotlin.BuildConfig
+import io.github.mouse233.localsendkotlin.MainActivity
 import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.SettingsActivity
 import io.github.mouse233.localsendkotlin.TransferCenterActivity
@@ -54,10 +64,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.hamcrest.CoreMatchers.allOf
 import org.hamcrest.CoreMatchers.not
+import org.hamcrest.Matcher
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -178,6 +190,94 @@ class TransferCenterInstrumentedTest {
     }
 
     @Test
+    fun receivingOptionsReturnToTheSamePendingRequest() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            assumeTrue(context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        } else if (Build.VERSION.SDK_INT in Build.VERSION_CODES.M..Build.VERSION_CODES.P) {
+            assumeTrue(context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED)
+        }
+        val request = receiveRequest("first.txt", "second.txt")
+        val decisions = mutableListOf<IncomingReceiveOptions?>()
+        val rejected = CountDownLatch(1)
+        val serviceWasRunning = TransferServiceState.isRunning()
+        fun dialogView(id: Int) = onView(withId(id)).inRoot(isDialog())
+        fun clickDialogView(id: Int) = dialogView(id).perform(clickAfterLayout())
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { it.onIncomingTransferRequest(request) { options -> decisions += options } }
+                dialogView(android.R.id.button1).check(matches(isDisplayed()))
+                dialogView(android.R.id.button2).check(matches(isDisplayed()))
+                onView(allOf(withId(android.R.id.button3), isDisplayed())).inRoot(isDialog()).check(doesNotExist())
+                dialogView(R.id.incoming_options_settings).check(matches(not(isDisplayed())))
+                dialogView(R.id.incoming_options_verify).check(matches(not(isDisplayed())))
+                clickDialogView(R.id.incoming_options_toggle)
+                clickDialogView(R.id.incoming_options_settings)
+                onView(allOf(withId(R.id.receive_settings_file_check), withParent(hasDescendant(withText("second.txt")))))
+                    .perform(click())
+                onView(withId(R.id.receive_settings_back_button)).perform(click())
+
+                clickDialogView(R.id.incoming_options_verify)
+                onView(withId(R.id.verification_back_button)).perform(click())
+                scenario.onActivity { assertTrue(decisions.isEmpty()) }
+                clickDialogView(R.id.incoming_options_toggle)
+                dialogView(R.id.incoming_options_settings).check(matches(not(isDisplayed())))
+                clickDialogView(android.R.id.button1)
+                closeTransferCenter()
+                onView(withId(R.id.select_file_fab)).check(matches(isDisplayed()))
+                scenario.onActivity {
+                    assertEquals(1, decisions.size)
+                    assertEquals(setOf("first.txt"), decisions.single()?.selectedFileIds)
+                    it.onIncomingTransferRequest(request) { options ->
+                        decisions += options
+                        rejected.countDown()
+                    }
+                }
+                clickDialogView(android.R.id.button2)
+                assertTrue("Reject did not resolve the pending request", rejected.await(5, TimeUnit.SECONDS))
+                scenario.onActivity {
+                    assertEquals(2, decisions.size)
+                    assertEquals(null, decisions.last())
+                }
+            }
+        } finally {
+            if (!serviceWasRunning) context.stopService(Intent(context, TransferService::class.java))
+        }
+    }
+
+    private fun clickAfterLayout(): ViewAction = object : ViewAction {
+        private val tap = click()
+
+        override fun getConstraints(): Matcher<View> = isEnabled()
+
+        override fun getDescription(): String = "Click the dialog control after layout"
+
+        override fun perform(controller: UiController, view: View) {
+            fun isReady() = view.hasWindowFocus() && !view.isLayoutRequested && tap.constraints.matches(view)
+            val deadline = SystemClock.elapsedRealtime() + 2_000L
+            while (!isReady() && SystemClock.elapsedRealtime() < deadline) {
+                controller.loopMainThreadForAtLeast(16)
+            }
+            assertTrue("Dialog control did not become ready: $view", isReady())
+            tap.perform(controller, view)
+        }
+    }
+
+    private fun closeTransferCenter() {
+        val closed = CountDownLatch(1)
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val callback = ActivityLifecycleCallback { activity, stage ->
+            if (activity is TransferCenterActivity && stage == Stage.DESTROYED) closed.countDown()
+        }
+        instrumentation.runOnMainSync { monitor.addLifecycleCallback(callback) }
+        try {
+            onView(withId(R.id.transfer_center_back_button)).perform(click())
+            assertTrue("Transfer center did not finish closing", closed.await(5, TimeUnit.SECONDS))
+        } finally {
+            instrumentation.runOnMainSync { monitor.removeLifecycleCallback(callback) }
+        }
+    }
+
+    @Test
     fun fileResultReplacesByteCountsInTheSameLabel() {
         ActivityScenario.launch(TransferCenterActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -222,7 +322,7 @@ class TransferCenterInstrumentedTest {
             }
             val startedAt = service.transferFilesSnapshot().single { it.sessionId == "finished" }.sessionStartedAtMillis
             for ((language, oldestFirst) in listOf(AppLocale.ENGLISH to "Oldest to newest", AppLocale.CHINESE to "最早在前")) {
-                val sortTitle = if (language == AppLocale.ENGLISH) "Transfer sort order" else "传输排序方式"
+                val sortTitle = if (language == AppLocale.ENGLISH) "Sort order" else "排序方式"
                 settings.setLanguage(language)
                 settings.setTransferSortOrder(TransferSortOrder.NEWEST_FIRST)
                 ActivityScenario.launch(TransferCenterActivity::class.java).use {
@@ -374,15 +474,17 @@ class TransferCenterInstrumentedTest {
                 val title = labels.findViewById<TextView>(R.id.transfer_session_title)
                 assertTextSize(title, 15f)
                 assertTextSize(summary, 13f)
-                assertTrue(title.typeface.isBold)
+                assertFalse(title.typeface.isBold)
 
                 val header = labels.parent as View
                 val cancel = header.findViewById<View>(R.id.transfer_session_cancel)
-                val minimumHeight = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 48f, header.resources.displayMetrics)
-                assertEquals(minimumHeight, header.minimumHeight.toFloat(), 1f)
+                val buttonHeight = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 48f, header.resources.displayMetrics)
+                val summaryMargin = (summary.layoutParams as ViewGroup.MarginLayoutParams).topMargin
+                val textHeight = title.height + summary.height + summaryMargin + labels.paddingTop + labels.paddingBottom
+                assertEquals(maxOf(textHeight.toFloat(), buttonHeight), header.height.toFloat(), 1f)
                 assertEquals(if (canCancel) View.VISIBLE else View.GONE, cancel.visibility)
                 if (canCancel) {
-                    assertEquals(header.minimumHeight, cancel.height)
+                    assertEquals(buttonHeight, cancel.height.toFloat(), 1f)
                     val labelCenter = (labels.top + labels.bottom) / 2f
                     val cancelCenter = (cancel.top + cancel.bottom) / 2f
                     assertEquals(labelCenter, cancelCenter, 1f)
