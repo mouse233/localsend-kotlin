@@ -12,13 +12,11 @@ import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
 import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
-import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
-import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -30,8 +28,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
 
@@ -42,132 +40,93 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
     private val settings = AppSettings(appContext)
     private val httpClient = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     private val gson = Gson()
-    private val preparationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val uploadExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val cancelExecutor: ExecutorService = Executors.newCachedThreadPool()
-    private val pendingTransfers = ConcurrentHashMap<String, PendingTransfer>()
-    @Volatile private var currentTransfer: PendingTransfer? = null
+    @Volatile private var activeSessionId: String? = null
+    @Volatile private var activeDevice: RemoteDevice? = null
+    @Volatile private var activeCancelFlag: AtomicBoolean? = null
 
     fun send(uri: Uri, device: RemoteDevice, listener: Listener) = send(listOf(uri), device, null, listener)
 
     fun send(uris: List<Uri>, device: RemoteDevice, listener: Listener) = send(uris, device, null, listener)
 
     fun send(uris: List<Uri>, device: RemoteDevice, messageText: String?, listener: Listener) {
-        val transfer = PendingTransfer("preparing-${UUID.randomUUID()}", device, listener)
-        pendingTransfers[transfer.id] = transfer
-        preparationExecutor.execute {
+        executor.execute {
             try {
                 require(uris.isNotEmpty()) { text(R.string.select_file_first) }
-                transfer.report { listener.onStatus(text(R.string.upload_preparing_files, uris.size)) }
-                val files = uris.mapIndexed { index, uri ->
-                    transfer.report { listener.onStatus(text(R.string.upload_preparing_file, index + 1, uris.size)) }
+                activeDevice = device
+                val cancelled = AtomicBoolean(false)
+                activeCancelFlag = cancelled
+                listener.onStatus(text(R.string.upload_preparing_files, uris.size))
+                val filesWithoutChecksums = uris.mapIndexed { index, uri ->
+                    if (cancelled.get()) throw IOException(text(R.string.upload_cancelled))
+                    listener.onStatus(text(R.string.upload_preparing_file, index + 1, uris.size))
                     val file = readFile(uri, messageText.takeIf { uris.size == 1 })
                     file.copy(id = UUID.randomUUID().toString())
                 }
-                synchronized(transfer) {
-                    transfer.checkCancelled()
-                    listener.onPreparationStarted(transfer.id, files.map { it.toQueueFile() })
-                    uploadExecutor.execute { sendPrepared(transfer, files) }
-                }
-            } catch (exception: Exception) {
-                fail(transfer, exception)
-            }
-        }
-    }
-
-    private fun sendPrepared(transfer: PendingTransfer, filesWithoutChecksums: List<FileInfo>) {
-        val device = transfer.device
-        val listener = transfer.listener
-        try {
-            synchronized(transfer) {
-                transfer.checkCancelled()
-                currentTransfer = transfer
-                listener.onStarted(filesWithoutChecksums.size)
-            }
-            val files = if (settings.createChecksums()) {
-                filesWithoutChecksums.mapIndexed { index, file ->
-                    transfer.report { listener.onChecksumProgress(transfer.id, index + 1, filesWithoutChecksums.size) }
-                    file.copy(sha256 = sha256(file.uri) { transfer.cancelled })
-                }
-            } else {
-                filesWithoutChecksums
-            }
-            transfer.report { listener.onStatus(text(R.string.upload_requesting_receiver, device.alias)) }
-            val prepareResult = prepareWithPin(transfer, files)
-            if (prepareResult is PrepareResult.NoTransfer) {
-                finish(transfer) { listener.onCompleted(files.map { it.fileName }) }
-                return
-            }
-            val prepared = (prepareResult as PrepareResult.Success).response
-            synchronized(transfer) {
-                if (transfer.cancelled) cancelPeer(device, prepared.sessionId)
-                transfer.checkCancelled()
-                transfer.peerSessionId = prepared.sessionId
-                activeTransfers[prepared.sessionId] = transfer
-            }
-            val acceptedFiles = files.filter { it.id in prepared.files }
-            if (acceptedFiles.isEmpty()) throw IllegalStateException(text(R.string.upload_not_accepted))
-            transfer.report {
-                listener.onSessionPrepared(transfer.id, prepared.sessionId, acceptedFiles.map { it.toQueueFile() })
-            }
-            var totalSent = 0L
-            val totalBytes = acceptedFiles.sumOf { it.size }
-            acceptedFiles.forEachIndexed { index, file ->
-                val token = prepared.files.getValue(file.id)
-                transfer.report {
-                    listener.onStatus(text(R.string.upload_sending_file, index + 1, acceptedFiles.size, file.fileName))
-                }
-                upload(transfer, prepared.sessionId, file, token) { sent ->
-                    transfer.report {
-                        listener.onProgress(prepared.sessionId, file.id, file.fileName, index, acceptedFiles.size, sent, file.size, totalSent + sent, totalBytes)
+                val preparationSessionId = "preparing-${UUID.randomUUID()}"
+                listener.onPreparationStarted(preparationSessionId, filesWithoutChecksums.map { it.toQueueFile() })
+                val files = if (settings.createChecksums()) {
+                    filesWithoutChecksums.mapIndexed { index, file ->
+                        if (cancelled.get()) throw IOException(text(R.string.upload_cancelled))
+                        listener.onChecksumProgress(preparationSessionId, index + 1, filesWithoutChecksums.size)
+                        file.copy(sha256 = sha256(file.uri) { cancelled.get() })
                     }
+                } else {
+                    filesWithoutChecksums
                 }
-                totalSent += file.size
-                transfer.report { listener.onFileCompleted(prepared.sessionId, file.id) }
+                if (cancelled.get()) throw IOException(text(R.string.upload_cancelled))
+                listener.onStatus(text(R.string.upload_requesting_receiver, device.alias))
+                val prepareResult = prepareWithPin(device, files, listener, cancelled)
+                if (prepareResult is PrepareResult.NoTransfer) {
+                    // Message requests carry their content in the prepare-upload
+                    // preview and are acknowledged with HTTP 204. No upload
+                    // session or file body is created in that case.
+                    listener.onCompleted(files.map { it.fileName })
+                    return@execute
+                }
+                val prepared = (prepareResult as PrepareResult.Success).response
+                activeTransfers[prepared.sessionId] = cancelled
+                activeSessionId = prepared.sessionId
+                val acceptedFiles = files.filter { it.id in prepared.files }
+                if (acceptedFiles.isEmpty()) throw IllegalStateException(text(R.string.upload_not_accepted))
+                if (cancelled.get()) throw IOException(text(R.string.upload_cancelled))
+                listener.onSessionPrepared(preparationSessionId, prepared.sessionId, acceptedFiles.map { it.toQueueFile() })
+                try {
+                    var totalSent = 0L
+                    val totalBytes = acceptedFiles.sumOf { it.size }
+                    acceptedFiles.forEachIndexed { index, file ->
+                        val token = prepared.files.getValue(file.id)
+                        listener.onStatus(text(R.string.upload_sending_file, index + 1, acceptedFiles.size, file.fileName))
+                        upload(device, prepared.sessionId, file.id, token, file, cancelled) { sent ->
+                            listener.onProgress(prepared.sessionId, file.id, file.fileName, index, acceptedFiles.size, sent, file.size, totalSent + sent, totalBytes)
+                        }
+                        totalSent += file.size
+                        listener.onFileCompleted(prepared.sessionId, file.id)
+                    }
+                } finally {
+                    activeTransfers.remove(prepared.sessionId, cancelled)
+                    activeSessionId = null
+                    activeCancelFlag = null
+                    activeDevice = null
+                }
+                listener.onCompleted(acceptedFiles.map { it.fileName })
+            } catch (exception: Exception) {
+                activeCancelFlag = null
+                activeSessionId = null
+                activeDevice = null
+                listener.onError(uploadErrorResource(exception)?.let { text(it) }
+                    ?: exception.message ?: text(R.string.upload_failed))
             }
-            finish(transfer) { listener.onCompleted(acceptedFiles.map { it.fileName }) }
-        } catch (exception: Exception) {
-            fail(transfer, exception)
         }
     }
-
-    fun cancelOutgoing(preparationId: String): Boolean = pendingTransfers[preparationId]?.let { cancelTransfer(it) } == true
 
     fun cancelCurrent() {
-        currentTransfer?.let { cancelTransfer(it) }
-    }
-
-    fun cancelAll() = pendingTransfers.values.toList().forEach { cancelTransfer(it) }
-
-    fun close() {
-        cancelAll()
-        preparationExecutor.shutdownNow()
-        uploadExecutor.shutdownNow()
-        cancelExecutor.shutdown()
-    }
-
-    private fun cancelTransfer(transfer: PendingTransfer, notifyPeer: Boolean = true): Boolean = finish(transfer) {
-        transfer.cancelled = true
-        transfer.call?.cancel()
-        if (notifyPeer) transfer.peerSessionId?.let { cancelPeer(transfer.device, it) }
-        transfer.listener.onCancelled()
-    }
-
-    private fun finish(transfer: PendingTransfer, report: () -> Unit): Boolean = synchronized(transfer) {
-        if (!pendingTransfers.remove(transfer.id, transfer)) return@synchronized false
-        transfer.peerSessionId?.let { activeTransfers.remove(it, transfer) }
-        if (currentTransfer === transfer) currentTransfer = null
-        report()
-        true
-    }
-
-    private fun fail(transfer: PendingTransfer, exception: Exception) = finish(transfer) {
-        transfer.listener.onError(uploadErrorResource(exception)?.let { text(it) }
-            ?: exception.message ?: text(R.string.upload_failed))
-    }
-
-    private fun cancelPeer(device: RemoteDevice, sessionId: String) {
-        try {
+        activeCancelFlag?.set(true)
+        val sessionId = activeSessionId ?: return
+        val device = activeDevice
+        cancel(sessionId)
+        if (device != null) {
             cancelExecutor.execute {
                 try {
                     val request = Request.Builder()
@@ -176,80 +135,81 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
                         .build()
                     client(device).newCall(request).execute().use { }
                 } catch (_: Exception) {
-                    // Local cancellation is sufficient if the peer has disconnected.
+                    // The local cancellation flag is sufficient if the peer is already disconnected.
                 }
             }
-        } catch (_: RejectedExecutionException) {
-            // The service has already shut down.
         }
     }
 
-    private fun prepareWithPin(transfer: PendingTransfer, files: List<FileInfo>): PrepareResult {
+    private fun prepareWithPin(
+        device: RemoteDevice,
+        files: List<FileInfo>,
+        listener: Listener,
+        cancelled: AtomicBoolean
+    ): PrepareResult {
         var pin: String? = null
         var attempt = 0
         while (true) {
-            when (val result = prepare(transfer, files, pin)) {
+            when (val result = prepare(device, files, pin)) {
                 is PrepareResult.Success, PrepareResult.NoTransfer -> return result
                 PrepareResult.PinRequired -> {
                     attempt++
                     if (attempt > MAX_PIN_ATTEMPTS) {
                         throw IllegalStateException(text(R.string.pin_too_many_attempts))
                     }
-                    pin = awaitPin(transfer, attempt)
+                    pin = awaitPin(device, attempt, listener, cancelled)
                         ?: throw IllegalStateException(text(R.string.pin_input_cancelled))
                 }
             }
         }
     }
 
-    private fun prepare(transfer: PendingTransfer, files: List<FileInfo>, pin: String?): PrepareResult {
-        val prepareUrl = url(transfer.device, LocalSendProtocol.PREPARE_UPLOAD_PATH).newBuilder().apply {
+    private fun prepare(device: RemoteDevice, files: List<FileInfo>, pin: String?): PrepareResult {
+        val prepareUrl = url(device, LocalSendProtocol.PREPARE_UPLOAD_PATH).newBuilder().apply {
             pin?.let { addQueryParameter(LocalSendProtocol.PIN_QUERY_PARAMETER, it) }
         }.build()
         val request = Request.Builder()
             .url(prepareUrl)
             .post(gson.toJson(PrepareRequest(identity.deviceInfo(), files.associateBy { it.id })).toRequestBody(JSON))
             .build()
-        return transfer.execute(request) { response ->
-            if (response.code == 401) return@execute PrepareResult.PinRequired
+        client(device).newCall(request).execute().use { response ->
+            if (response.code == 401) return PrepareResult.PinRequired
             if (response.code == 429) throw IllegalStateException(text(R.string.pin_too_many_attempts))
-            if (response.code == 204) return@execute PrepareResult.NoTransfer
+            if (response.code == 204) return PrepareResult.NoTransfer
             if (!response.isSuccessful) throw IllegalStateException(text(R.string.upload_request_rejected, response.code))
-            PrepareResult.Success(
+            return PrepareResult.Success(
                 gson.fromJson(response.body?.charStream(), PrepareResponse::class.java)
                     ?: throw IllegalStateException(text(R.string.upload_invalid_response))
             )
         }
     }
 
-    private fun awaitPin(transfer: PendingTransfer, attempt: Int): String? {
+    private fun awaitPin(device: RemoteDevice, attempt: Int, listener: Listener, cancelled: AtomicBoolean): String? {
         val latch = CountDownLatch(1)
         val enteredPin = java.util.concurrent.atomic.AtomicReference<String?>()
-        transfer.report {
-            transfer.listener.onPinRequired(transfer.device, attempt) { pin ->
-                enteredPin.set(pin?.trim()?.takeIf { it.isNotEmpty() })
-                latch.countDown()
-            }
+        listener.onPinRequired(device, attempt) { pin ->
+            enteredPin.set(pin?.trim()?.takeIf { it.isNotEmpty() })
+            latch.countDown()
         }
         val deadline = System.currentTimeMillis() + PIN_DIALOG_TIMEOUT_MS
-        while (!transfer.cancelled && System.currentTimeMillis() < deadline) {
+        while (!cancelled.get() && System.currentTimeMillis() < deadline) {
             if (latch.await(PIN_WAIT_POLL_MS, MILLISECONDS)) break
         }
-        return if (transfer.cancelled) null else enteredPin.get()
+        return if (cancelled.get()) null else enteredPin.get()
     }
 
-    private fun upload(transfer: PendingTransfer, sessionId: String, file: FileInfo, token: String, onProgress: (Long) -> Unit) {
-        val uploadUrl = url(transfer.device, LocalSendProtocol.UPLOAD_PATH).newBuilder()
-            .addQueryParameter("sessionId", sessionId).addQueryParameter("fileId", file.id).addQueryParameter("token", token).build()
+    private fun upload(device: RemoteDevice, sessionId: String, fileId: String, token: String, file: FileInfo, cancelled: AtomicBoolean, onProgress: (Long) -> Unit) {
+        val uploadUrl = url(device, LocalSendProtocol.UPLOAD_PATH).newBuilder()
+            .addQueryParameter("sessionId", sessionId).addQueryParameter("fileId", fileId).addQueryParameter("token", token).build()
         val body = StreamBody(
             file.fileType,
             file.size,
             source = { resolver.openInputStream(file.uri) ?: throw IllegalStateException(text(R.string.upload_cannot_read_file)) },
             progress = onProgress,
-            shouldCancel = { transfer.cancelled }
+            shouldCancel = { cancelled.get() }
         )
         val request = Request.Builder().url(uploadUrl).post(body).build()
-        transfer.execute(request) { response ->
+        client(device).newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException(text(R.string.upload_http_failed, response.code))
         }
     }
@@ -290,7 +250,6 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
     }
 
     interface Listener {
-        fun onStarted(fileCount: Int) = Unit
         fun onStatus(message: String)
         fun onPinRequired(device: RemoteDevice, attempt: Int, reply: (String?) -> Unit)
         fun onPreparationStarted(sessionId: String, files: List<QueueFile>)
@@ -299,38 +258,7 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
         fun onProgress(sessionId: String, fileId: String, fileName: String, fileIndex: Int, fileCount: Int, sent: Long, total: Long, totalSent: Long, totalBytes: Long)
         fun onFileCompleted(sessionId: String, fileId: String)
         fun onCompleted(names: List<String>)
-        fun onCancelled() = Unit
         fun onError(message: String)
-    }
-
-    private inner class PendingTransfer(val id: String, val device: RemoteDevice, val listener: Listener) {
-        @Volatile var cancelled = false
-        var peerSessionId: String? = null
-        var call: Call? = null
-
-        fun checkCancelled() {
-            if (cancelled) throw IOException(text(R.string.upload_cancelled))
-        }
-
-        fun report(callback: () -> Unit) = synchronized(this) {
-            checkCancelled()
-            callback()
-        }
-
-        fun <T> execute(request: Request, read: (Response) -> T): T {
-            val requestCall = client(device).newCall(request)
-            synchronized(this) {
-                checkCancelled()
-                call = requestCall
-            }
-            try {
-                return requestCall.execute().use(read)
-            } finally {
-                synchronized(this) { call = null }
-            }
-        }
-
-        fun cancelFromPeer(): Boolean = cancelTransfer(this, notifyPeer = false)
     }
     data class QueueFile(val id: String, val fileName: String, val size: Long)
     private data class PrepareRequest(val info: Any, val files: Map<String, FileInfo>)
@@ -348,8 +276,8 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
         override fun writeTo(sink: BufferedSink) { source().use { input -> val buffer = ByteArray(BUFFER_SIZE); var sent = 0L; while (true) { if (shouldCancel()) throw IOException(text(R.string.upload_cancelled)); val count = input.read(buffer); if (count < 0) break; sink.write(buffer, 0, count); sent += count; progress(sent) } } }
     }
     companion object {
-        private val activeTransfers = ConcurrentHashMap<String, PendingTransfer>()
-        fun cancel(sessionId: String): Boolean = activeTransfers[sessionId]?.cancelFromPeer() == true
+        private val activeTransfers = ConcurrentHashMap<String, AtomicBoolean>()
+        fun cancel(sessionId: String): Boolean = activeTransfers[sessionId]?.let { it.set(true); true } == true
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private const val BUFFER_SIZE = 32 * 1024
         private const val MAX_PIN_ATTEMPTS = 3

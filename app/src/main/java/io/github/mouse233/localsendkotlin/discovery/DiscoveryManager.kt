@@ -215,8 +215,6 @@ class DiscoveryManager(
 
     fun cancelIncomingTransfer(): Boolean = incomingTransfers?.cancelCurrent() == true
 
-    fun cancelIncomingTransfer(sessionId: String): Boolean = incomingTransfers?.cancelSession(sessionId) == true
-
     fun cancelIncomingFile(sessionId: String, fileId: String): Boolean = incomingTransfers?.cancelFile(sessionId, fileId) == true
 
     private fun cancelRemoteTransfer(protocol: String, address: String, port: Int, fingerprint: String, sessionId: String) {

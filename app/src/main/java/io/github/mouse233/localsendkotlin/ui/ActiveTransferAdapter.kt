@@ -29,7 +29,7 @@ import java.util.Locale
 
 class ActiveTransferAdapter(
     private val onCancelFile: (String, String) -> Unit,
-    private val onCancelSession: (TransferSession) -> Unit
+    private val onCancelSession: (String) -> Unit
 ) : RecyclerView.Adapter<ActiveTransferAdapter.ViewHolder>() {
     private val rows = mutableListOf<Row>()
     private val checksumProgress = LinkedHashMap<String, ChecksumProgress>()
@@ -184,7 +184,7 @@ class ActiveTransferAdapter(
         private val preparationProgress: ProgressBar = itemView.findViewById(R.id.transfer_session_progress)
         private val cancel: Button = itemView.findViewById(R.id.transfer_session_cancel)
 
-        fun bind(session: TransferSession, checksumProgress: ChecksumProgress?, onCancelSession: (TransferSession) -> Unit) {
+        fun bind(session: TransferSession, checksumProgress: ChecksumProgress?, onCancelSession: (String) -> Unit) {
             val isPreparing = session.direction == ActiveTransferFile.Direction.OUTGOING && checksumProgress != null
             if (isPreparing) {
                 title.text = itemView.context.getString(R.string.transfer_checksum_progress, checksumProgress!!.current, checksumProgress.total)
@@ -210,7 +210,7 @@ class ActiveTransferAdapter(
             }
             cancel.visibility = if (canCancel) View.VISIBLE else View.GONE
             cancel.setText(R.string.cancel_transfer)
-            cancel.setOnClickListener { onCancelSession(session) }
+            cancel.setOnClickListener { onCancelSession(session.sessionId) }
         }
     }
 
@@ -218,28 +218,29 @@ class ActiveTransferAdapter(
 
     class FileViewHolder(itemView: View) : ViewHolder(itemView) {
         private val name: TextView = itemView.findViewById(R.id.active_transfer_name)
-        private val detail: TextView = itemView.findViewById(R.id.active_transfer_progress_label)
+        private val status: TextView = itemView.findViewById(R.id.active_transfer_status)
+        private val progressLabel: TextView = itemView.findViewById(R.id.active_transfer_progress_label)
         private val progress: ProgressBar = itemView.findViewById(R.id.active_transfer_progress)
         private val cancel: Button = itemView.findViewById(R.id.active_transfer_cancel)
 
         fun bind(file: ActiveTransferFile, onCancelFile: (String, String) -> Unit) {
-            val context = itemView.context
             name.text = file.fileName
+            status.text = when (file.status) {
+                ActiveTransferFile.Status.COMPLETED -> itemView.context.getString(if (file.direction == ActiveTransferFile.Direction.OUTGOING) R.string.transfer_sent else R.string.transfer_completed)
+                ActiveTransferFile.Status.CANCELLED -> ""
+                ActiveTransferFile.Status.FAILED -> ""
+                ActiveTransferFile.Status.WAITING, ActiveTransferFile.Status.TRANSFERRING -> ""
+            }
+            status.visibility = if (file.status == ActiveTransferFile.Status.WAITING || file.status == ActiveTransferFile.Status.TRANSFERRING || file.status == ActiveTransferFile.Status.FAILED || file.status == ActiveTransferFile.Status.CANCELLED) View.GONE else View.VISIBLE
             progress.progress = if (file.totalBytes > 0) ((file.receivedBytes * 100L) / file.totalBytes).toInt().coerceIn(0, 100) else 0
-            detail.text = when (file.status) {
-                ActiveTransferFile.Status.COMPLETED -> context.getString(
-                    if (file.direction == ActiveTransferFile.Direction.OUTGOING) R.string.transfer_sent else R.string.transfer_completed
-                )
-                ActiveTransferFile.Status.FAILED -> context.getString(R.string.transfer_failed)
-                ActiveTransferFile.Status.CANCELLED -> context.getString(R.string.transfer_cancelled)
-                ActiveTransferFile.Status.WAITING, ActiveTransferFile.Status.TRANSFERRING -> {
-                    val transferred = formatBytes(file.receivedBytes.coerceAtLeast(0L))
-                    if (file.totalBytes >= 0L) {
-                        context.getString(R.string.transfer_progress_bytes, transferred, formatBytes(file.totalBytes))
-                    } else {
-                        context.getString(R.string.transfer_progress_bytes_unknown, transferred)
-                    }
-                }
+            progressLabel.text = if (file.status == ActiveTransferFile.Status.FAILED) {
+                itemView.context.getString(R.string.transfer_failed)
+            } else if (file.status == ActiveTransferFile.Status.CANCELLED) {
+                itemView.context.getString(R.string.transfer_cancelled)
+            } else if (file.totalBytes >= 0) {
+                itemView.context.getString(R.string.transfer_progress_bytes, formatBytes(file.receivedBytes.coerceAtLeast(0L)), formatBytes(file.totalBytes))
+            } else {
+                itemView.context.getString(R.string.transfer_progress_bytes_unknown, formatBytes(file.receivedBytes.coerceAtLeast(0L)))
             }
             val canCancelThisFile = file.direction == ActiveTransferFile.Direction.INCOMING &&
                 (file.status == ActiveTransferFile.Status.WAITING || file.status == ActiveTransferFile.Status.TRANSFERRING)

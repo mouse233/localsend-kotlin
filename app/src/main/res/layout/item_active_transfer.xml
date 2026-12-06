@@ -28,18 +28,29 @@
 
             <TextView
                 android:id="@+id/active_transfer_name"
-                style="@style/TransferCenterItemTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
-                android:maxLines="1" />
+                android:maxLines="1"
+                android:textColor="@color/primary_text"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/active_transfer_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="@color/secondary_text"
+                android:textSize="14sp"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/active_transfer_progress_label"
-                style="@style/TransferCenterItemDetail"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" />
+                android:layout_marginTop="4dp"
+                android:textColor="@color/secondary_text"
+                android:textSize="12sp" />
 
             <ProgressBar
                 android:id="@+id/active_transfer_progress"

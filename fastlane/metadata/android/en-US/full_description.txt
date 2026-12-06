@@ -1,9 +1,29 @@
-LocalSend Kotlin is a lightweight, unofficial Android client for sending files and text to nearby devices with LocalSend. Transfers work over your local network.
+LocalSend Kotlin is an unofficial, lightweight native Android LocalSend client written in Kotlin. This project is not affiliated with or endorsed by the official LocalSend project. It aims to interoperate with the official LocalSend clients and provide secure file transfer on local networks, including older Android devices.
 
-- Send and receive files, folders, photos, videos, and text. Share directly from other Android apps.
-- Queue multiple files, track progress in the Transfer center, and cancel transfers.
-- Save favorite devices and review received files in History.
-- Use HTTPS, optional PIN protection, and file integrity checks.
-- Choose English or Simplified Chinese, dark mode, and a theme color.
+Implemented features:
 
-Requires Android 5.0 or later. Connect both devices to the same local network.
+- LAN device discovery using LocalSend v2 UDP multicast, with an HTTPS scanning fallback and selectable network interfaces.
+- Read-only LocalSend v2 device information endpoint (/api/localsend/v2/info), including the device fingerprint.
+- Sending and receiving files, folders, media, text, and clipboard content.
+- Multi-file queues with progress, cancellation, configurable receive behavior, and history.
+- HTTPS, certificate-fingerprint identity verification, optional PIN authentication, and SHA-256 checksums.
+- System Default, Simplified Chinese, and English interfaces, with English as the fallback for unsupported system languages, plus theme colors, dark mode, device and favorite management, and network and transfer settings.
+- Foreground-service transfers with lock-screen support, notifications, and an optional keep-screen-awake mode.
+- Android Quick Settings tile for toggling the background transfer service on Android 7.0 (API 24) and later.
+- Android system share target for single files, multiple files, and text content.
+
+Compatibility:
+
+- Android 5.0 (API 21) and later.
+- Both devices must be connected to the same local network.
+- The client advertises protocol version 2.0 and implements the main LocalSend v2 discovery and upload workflows; complete protocol conformance has not been verified. The browser download API is not implemented (download: false).
+- Guest networks, AP/client isolation, multicast filtering, or vendor firewalls may prevent discovery or the TCP connection.
+
+Storage:
+
+- Android 10 and later uses MediaStore to save files to the public Downloads directory by default.
+- Android 5.0 through Android 9 uses the Download/LocalSend Kotlin directory by default and requires legacy storage permission.
+
+Current limitations include a less polished transfer queue interface, no browser-link receiving, no multi-threaded transfers, no large-file performance optimizations, and no resumable transfers. Android 4.x is not supported.
+
+When reporting an issue, include the Android version, device model, both client versions, and steps to reproduce the issue.
