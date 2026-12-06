@@ -6,14 +6,17 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.res.Configuration
 import android.content.res.Resources
-import android.os.Build
+import android.net.Uri
 import android.os.IBinder
 import android.os.SystemClock
 import android.text.format.DateFormat
+import android.util.TypedValue
 import android.view.View
+import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.core.os.ConfigurationCompat
+import androidx.core.view.children
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -35,6 +38,7 @@ import io.github.mouse233.localsendkotlin.BuildConfig
 import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.SettingsActivity
 import io.github.mouse233.localsendkotlin.TransferCenterActivity
+import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile.Status
 import io.github.mouse233.localsendkotlin.model.DeviceInfo
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
@@ -42,6 +46,7 @@ import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
+import io.github.mouse233.localsendkotlin.ui.ActiveTransferAdapter
 import java.io.File
 import java.util.Date
 import java.util.Locale
@@ -51,6 +56,7 @@ import org.hamcrest.CoreMatchers.allOf
 import org.hamcrest.CoreMatchers.not
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -104,8 +110,13 @@ class TransferCenterInstrumentedTest {
 
                 ActivityScenario.launch(TransferCenterActivity::class.java).use {
                     assertTrue(fileTop("part-a.txt") < fileTop(outgoingFile.name))
-                    assertSessionSummary(R.string.transfer_session_sending, 1, outgoingFile.length(), outgoingFile.length(), canCancel = false)
-                    assertSessionSummary(R.string.transfer_session_receiving, 2, 0L, 24L, canCancel = true)
+                    val finishedHeaderHeight = assertSessionSummary(
+                        R.string.transfer_session_sending, 1, outgoingFile.length(), outgoingFile.length(), canCancel = false
+                    )
+                    val activeHeaderHeight = assertSessionSummary(
+                        R.string.transfer_session_receiving, 2, 0L, 24L, canCancel = true
+                    )
+                    assertEquals(finishedHeaderHeight, activeHeaderHeight)
                     onView(withId(R.id.transfer_center_clear_history)).perform(click())
                     onView(withId(android.R.id.button2)).perform(click())
                     onView(withText(outgoingFile.name)).check(matches(isDisplayed()))
@@ -136,6 +147,69 @@ class TransferCenterInstrumentedTest {
             peer.releasePrepare.countDown()
             peer.stop()
             outgoingFile.delete()
+        }
+    }
+
+    @Test
+    fun newSendAppearsWhilePeerWaitsAndStartsWhenFirstSendIsCancelled() = withTwoWaitingUploads { service, first, second ->
+        cancelOutgoingCard(first)
+        awaitFileStatus(service, first.file.name, Status.CANCELLED)
+        assertTrue("Next request did not start after cancellation", second.peer.prepareRequested.await(5, TimeUnit.SECONDS))
+        onView(allOf(withId(R.id.active_transfer_progress_label), withText(R.string.transfer_cancelled)))
+            .check(matches(isDisplayed()))
+
+        // Even if the first receiver later accepts, the cancelled sender must not upload.
+        first.peer.releasePrepare.countDown()
+        second.peer.releasePrepare.countDown()
+        awaitFileStatus(service, second.file.name, Status.COMPLETED)
+        assertEquals(1L, first.peer.uploadRequested.count)
+        assertEquals(0L, second.peer.uploadRequested.count)
+    }
+
+    @Test
+    fun cancellingQueuedSendLeavesTheEarlierRequestRunning() = withTwoWaitingUploads { service, first, second ->
+        cancelOutgoingCard(second)
+        awaitFileStatus(service, second.file.name, Status.CANCELLED)
+        assertEquals(Status.WAITING, service.transferFilesSnapshot().single { it.fileName == first.file.name }.status)
+        first.peer.releasePrepare.countDown()
+        awaitFileStatus(service, first.file.name, Status.COMPLETED)
+        assertFalse("Cancelled queued request reached its peer", second.peer.prepareRequested.await(1, TimeUnit.SECONDS))
+        assertEquals(0L, first.peer.uploadRequested.count)
+    }
+
+    @Test
+    fun fileResultReplacesByteCountsInTheSameLabel() {
+        ActivityScenario.launch(TransferCenterActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val list = activity.findViewById<RecyclerView>(R.id.transfer_center_list)
+                val adapter = ActiveTransferAdapter(onCancelFile = { _, _ -> }, onCancelSession = {})
+                val file = ActiveTransferFile(
+                    "test-session", "test-file", "sample.txt", 1L, 2L, Status.TRANSFERRING,
+                    1L, 1L, ActiveTransferFile.Direction.OUTGOING
+                )
+                adapter.submitFiles(listOf(file), TransferSortOrder.NEWEST_FIRST)
+                val position = adapter.itemCount - 1
+                val holder = adapter.onCreateViewHolder(list, adapter.getItemViewType(position))
+                val title = holder.itemView.findViewById<TextView>(R.id.active_transfer_name)
+                val detail = holder.itemView.findViewById<TextView>(R.id.active_transfer_progress_label)
+                assertEquals(2, (title.parent as ViewGroup).children.filterIsInstance<TextView>().count())
+                assertTextSize(title, 15f)
+                assertFalse(title.typeface.isBold)
+                assertTextSize(detail, 13f)
+
+                val cases = listOf(
+                    file to "1 B / 2 B",
+                    file.copy(receivedBytes = 2L, status = Status.COMPLETED) to "Sent",
+                    file.copy(status = Status.FAILED) to "Failed",
+                    file.copy(status = Status.CANCELLED) to "Cancelled",
+                    file.copy(receivedBytes = 2L, status = Status.COMPLETED, direction = ActiveTransferFile.Direction.INCOMING) to "Completed"
+                )
+                for ((state, expected) in cases) {
+                    adapter.submitFiles(listOf(state), TransferSortOrder.NEWEST_FIRST)
+                    adapter.onBindViewHolder(holder, position)
+                    assertEquals(expected, detail.text.toString())
+                }
+            }
         }
     }
 
@@ -202,6 +276,65 @@ class TransferCenterInstrumentedTest {
         }
     }
 
+    private class WaitingUpload(val file: File, val uri: Uri, val peer: WaitingUploadPeer) {
+        fun send(service: TransferService) {
+            val device = RemoteDevice("Test peer", "Test", "desktop", "", "127.0.0.1", peer.listeningPort, "http", true)
+            service.send(uri, device)
+        }
+    }
+
+    private fun withTwoWaitingUploads(test: (TransferService, WaitingUpload, WaitingUpload) -> Unit) {
+        fun upload(prefix: String, contents: String): WaitingUpload {
+            val file = File.createTempFile(prefix, ".txt", context.cacheDir).apply { writeText(contents) }
+            val uri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+            return WaitingUpload(file, uri, WaitingUploadPeer(file.name))
+        }
+        val first = upload("first-send", "first file")
+        val second = upload("second-send", "second queued file")
+        try {
+            first.peer.start()
+            second.peer.start()
+            withService { service ->
+                instrumentation.runOnMainSync { first.send(service) }
+                assertTrue("First peer did not receive the request", first.peer.prepareRequested.await(5, TimeUnit.SECONDS))
+                ActivityScenario.launch(TransferCenterActivity::class.java).use {
+                    onView(withText(first.file.name)).check(matches(isDisplayed()))
+                }
+                // Queue another send with the transfer center closed, then open it again.
+                instrumentation.runOnMainSync { second.send(service) }
+                awaitFileStatus(service, second.file.name, Status.WAITING)
+                ActivityScenario.launch(TransferCenterActivity::class.java).use {
+                    onView(withText(second.file.name)).check(matches(isDisplayed()))
+                    onView(withText(first.file.name)).check(matches(isDisplayed()))
+                    assertEquals("Second request must wait its turn", 1L, second.peer.prepareRequested.count)
+                    test(service, first, second)
+                }
+            }
+        } finally {
+            for (upload in listOf(first, second)) {
+                upload.peer.releasePrepare.countDown()
+                upload.peer.stop()
+                upload.file.delete()
+            }
+        }
+    }
+
+    private fun cancelOutgoingCard(upload: WaitingUpload) {
+        val summary = AppLocale.text(context, R.string.transfer_session_summary, 1, "0 B", "${upload.file.length()} B")
+        onView(allOf(withId(R.id.transfer_session_cancel), withParent(hasDescendant(withText(summary)))))
+            .perform(click())
+        onView(withId(android.R.id.button1)).perform(click())
+    }
+
+    private fun awaitFileStatus(service: TransferService, name: String, status: Status) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (service.transferFilesSnapshot().any { it.fileName == name && it.status == status }) return
+            SystemClock.sleep(25L)
+        }
+        error("Expected $name to reach $status: ${service.transferFilesSnapshot()}")
+    }
+
     private fun receiveRequest(vararg fileNames: String): IncomingTransferManager.PrepareUploadRequest {
         val info = DeviceInfo("Test peer", "2.0", "Desktop", "desktop", "fingerprint", 53317, "http")
         val files = fileNames.associateWith { name ->
@@ -228,8 +361,9 @@ class TransferCenterInstrumentedTest {
         return location[1]
     }
 
-    private fun assertSessionSummary(sessionTitle: Int, fileCount: Int, transferred: Long, total: Long, canCancel: Boolean) {
+    private fun assertSessionSummary(sessionTitle: Int, fileCount: Int, transferred: Long, total: Long, canCancel: Boolean): Int {
         val expected = AppLocale.text(context, R.string.transfer_session_summary, fileCount, "$transferred B", "$total B")
+        var height = 0
         onView(allOf(withId(R.id.transfer_session_summary), withParent(hasDescendant(withText(sessionTitle)))))
             .check(matches(isDisplayed()))
             .check(matches(withText(expected)))
@@ -238,19 +372,24 @@ class TransferCenterInstrumentedTest {
                 val summary = view as TextView
                 val labels = summary.parent as View
                 val title = labels.findViewById<TextView>(R.id.transfer_session_title)
-                assertEquals(title.textSize, summary.textSize, 0f)
-                assertEquals(false, title.typeface.isBold)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) assertEquals(400, title.typeface.weight)
+                assertTextSize(title, 15f)
+                assertTextSize(summary, 13f)
+                assertTrue(title.typeface.isBold)
 
                 val header = labels.parent as View
                 val cancel = header.findViewById<View>(R.id.transfer_session_cancel)
+                val minimumHeight = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 48f, header.resources.displayMetrics)
+                assertEquals(minimumHeight, header.minimumHeight.toFloat(), 1f)
                 assertEquals(if (canCancel) View.VISIBLE else View.GONE, cancel.visibility)
                 if (canCancel) {
+                    assertEquals(header.minimumHeight, cancel.height)
                     val labelCenter = (labels.top + labels.bottom) / 2f
                     val cancelCenter = (cancel.top + cancel.bottom) / 2f
                     assertEquals(labelCenter, cancelCenter, 1f)
                 }
+                height = header.height
             }
+        return height
     }
 
     private fun assertFullText(text: String) {
@@ -260,6 +399,11 @@ class TransferCenterInstrumentedTest {
             assertTrue("Text is truncated: $text", (0 until label.lineCount).all { label.layout.getEllipsisCount(it) == 0 })
             assertTrue("Text is clipped: $text", label.layout.height <= label.height - label.compoundPaddingTop - label.compoundPaddingBottom)
         }
+    }
+
+    private fun assertTextSize(view: TextView, sizeSp: Float) {
+        val pixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sizeSp, view.resources.displayMetrics)
+        assertEquals(pixels, view.textSize, 1f)
     }
 
     private fun assertDateAboveSession(timestamp: Long) {
@@ -272,6 +416,7 @@ class TransferCenterInstrumentedTest {
             .check(matches(withText(expected)))
             .check { view, missing ->
                 if (missing != null) throw missing
+                assertTextSize(view as TextView, 13f)
                 val list = view.parent as RecyclerView
                 val header = list.findViewHolderForAdapterPosition(list.getChildAdapterPosition(view) + 1)?.itemView
                     ?: error("Missing session header")
@@ -280,9 +425,10 @@ class TransferCenterInstrumentedTest {
             }
     }
 
-    private class WaitingUploadPeer : NanoHTTPD("127.0.0.1", 0) {
+    private class WaitingUploadPeer(private val sessionId: String = "test-upload") : NanoHTTPD("127.0.0.1", 0) {
         val prepareRequested = CountDownLatch(1)
         val releasePrepare = CountDownLatch(1)
+        val uploadRequested = CountDownLatch(1)
 
         override fun serve(session: IHTTPSession): Response = when (session.uri) {
             LocalSendProtocol.PREPARE_UPLOAD_PATH -> {
@@ -294,11 +440,12 @@ class TransferCenterInstrumentedTest {
                 if (!releasePrepare.await(10, TimeUnit.SECONDS)) {
                     newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Preparation timed out")
                 } else {
-                    val prepared = mapOf("sessionId" to "test-upload", "files" to fileIds.associateWith { "token" })
+                    val prepared = mapOf("sessionId" to sessionId, "files" to fileIds.associateWith { "token" })
                     newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(prepared))
                 }
             }
             LocalSendProtocol.UPLOAD_PATH -> {
+                uploadRequested.countDown()
                 session.parseBody(mutableMapOf())
                 newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "")
             }
