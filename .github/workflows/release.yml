@@ -92,14 +92,11 @@ jobs:
       - name: Extract release notes from CHANGELOG
         shell: bash
         run: |
-          tag_name="${GITHUB_REF_NAME}"
-          awk -v tag="$tag_name" '
-            $0 ~ "^## \\[" tag "\\]" { in_section = 1; next }
+          awk -v heading="## [${GITHUB_REF_NAME}]" '
             in_section && /^## \[/ { exit }
+            index($0, heading) == 1 { in_section = 1; next }
             in_section {
-              if ($0 ~ "^### " tag "（") next
               sub(/^### /, "## ")
-              sub(/^#### /, "### ")
               print
             }
           ' CHANGELOG.md > release-notes.md

@@ -4,14 +4,18 @@ import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Resources
 import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.text.Spanned
+import android.text.method.LinkMovementMethod
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
+import androidx.core.os.ConfigurationCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.UiController
@@ -32,6 +36,10 @@ import io.github.mouse233.localsendkotlin.security.VerificationCode
 import io.github.mouse233.localsendkotlin.transfer.UploadClient
 import io.github.mouse233.localsendkotlin.transfer.TransferService
 import io.github.mouse233.localsendkotlin.transfer.TransferServiceState
+import io.noties.markwon.core.spans.BulletListItemSpan
+import io.noties.markwon.core.spans.CodeSpan
+import io.noties.markwon.core.spans.HeadingSpan
+import io.noties.markwon.core.spans.LinkSpan
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -108,6 +116,38 @@ class LanguageUiInstrumentedTest {
                     saveScreenshot("$language-$name-narrow")
                     onView(withId(android.R.id.button2)).perform(click())
                 }
+            }
+        }
+    }
+
+    @Test
+    fun changelogFromSettingsFollowsAppLanguageAndRendersMarkdown() {
+        val englishIntro = "The first stable release of LocalSend Kotlin."
+        val chineseIntro = "LocalSend Kotlin 的首个正式版。"
+        val systemLanguage = ConfigurationCompat.getLocales(Resources.getSystem().configuration)[0]?.language
+        val preferences = listOf(
+            AppLocale.ENGLISH to false,
+            AppLocale.CHINESE to true,
+            AppLocale.SYSTEM to (systemLanguage == AppLocale.CHINESE)
+        )
+        for ((preference, showsChinese) in preferences) {
+            AppSettings(context).setLanguage(preference)
+            ActivityScenario.launch(SettingsActivity::class.java).use {
+                onView(withId(R.id.changelog_row)).perform(scrollTo(), click())
+                onView(withId(R.id.changelog_content)).check { view, missing ->
+                    if (missing != null) throw missing
+                    val content = view as TextView
+                    val markdown = content.text as Spanned
+                    assertEquals(!showsChinese, markdown.contains(englishIntro))
+                    assertEquals(showsChinese, markdown.contains(chineseIntro))
+                    assertTrue(markdown.getSpans(0, markdown.length, HeadingSpan::class.java).isNotEmpty())
+                    assertTrue(markdown.getSpans(0, markdown.length, BulletListItemSpan::class.java).isNotEmpty())
+                    assertTrue(markdown.getSpans(0, markdown.length, CodeSpan::class.java).isNotEmpty())
+                    assertTrue(markdown.getSpans(0, markdown.length, LinkSpan::class.java).isNotEmpty())
+                    assertEquals(LinkMovementMethod.getInstance(), content.movementMethod)
+                    assertTrue(content.isTextSelectable)
+                }
+                onView(withId(R.id.changelog_back_button)).perform(click())
             }
         }
     }

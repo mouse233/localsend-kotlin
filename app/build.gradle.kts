@@ -1,23 +1,34 @@
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.android.application)
 }
 
 abstract class GenerateAppDocuments : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val documents: ConfigurableFileCollection
+
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
 
+    @get:Inject
+    abstract val fileSystemOperations: FileSystemOperations
+
     @TaskAction
     fun generate() {
-        project.copy {
-            from(project.rootProject.projectDir) {
-                include("CHANGELOG.md", "LICENSE", "NOTICE")
-            }
-            into(outputDirectory.get().asFile)
+        fileSystemOperations.sync {
+            from(documents)
+            into(outputDirectory)
         }
     }
 }
@@ -90,6 +101,7 @@ android {
 }
 
 val copyAppDocuments = tasks.register<GenerateAppDocuments>("copyAppDocuments") {
+    documents.from(rootProject.files("CHANGELOG.md", "docs/CHANGELOG.zh-CN.md", "LICENSE", "NOTICE"))
     outputDirectory.set(layout.buildDirectory.dir("generated/assets/documents"))
 }
 
@@ -102,6 +114,7 @@ androidComponents {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.recyclerview)
+    implementation(libs.markwon.core)
     implementation(libs.gson)
     implementation(libs.nanhttpd)
     implementation(libs.okhttp)
