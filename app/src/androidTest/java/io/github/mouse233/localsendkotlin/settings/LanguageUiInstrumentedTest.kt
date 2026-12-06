@@ -23,7 +23,6 @@ import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
-import androidx.test.espresso.matcher.ViewMatchers.isChecked
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
@@ -44,7 +43,6 @@ import io.noties.markwon.core.spans.LinkSpan
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import org.hamcrest.CoreMatchers.not
 import org.hamcrest.Matcher
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -151,41 +149,6 @@ class LanguageUiInstrumentedTest {
                 }
                 onView(withId(R.id.changelog_back_button)).perform(click())
             }
-        }
-    }
-
-    @Test
-    fun transferSettingsAndDeviceSummaryAreLocalized() {
-        val settings = AppSettings(context)
-        val originalAutoOpen = settings.openTransferCenterWhenSending()
-        val deviceTypeLabel = when (DeviceType.fromValue(settings.deviceType())) {
-            DeviceType.MOBILE -> R.string.device_type_mobile
-            DeviceType.DESKTOP -> R.string.device_type_desktop
-            DeviceType.WEB -> R.string.device_type_web
-            DeviceType.HEADLESS -> R.string.device_type_headless
-            DeviceType.SERVER -> R.string.device_type_server
-        }
-        try {
-            for ((language, section) in listOf(AppLocale.ENGLISH to "Transfer", AppLocale.CHINESE to "传输")) {
-                settings.setLanguage(language)
-                settings.setOpenTransferCenterWhenSending(true)
-                val type = AppLocale.text(context, deviceTypeLabel)
-                val summary = "${settings.deviceName()} · $type · ${settings.deviceModel()}"
-                ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
-                    onView(withId(R.id.device_info_row)).perform(scrollTo())
-                    onView(withId(R.id.device_info_value)).check(matches(withText(summary)))
-                    onView(withText(section)).perform(scrollTo()).check(matches(isDisplayed()))
-                    onView(withId(R.id.open_transfer_center_when_sending_row)).perform(scrollTo())
-                    onView(withId(R.id.open_transfer_center_when_sending_switch)).check(matches(isChecked()))
-                    onView(withId(R.id.open_transfer_center_when_sending_row)).perform(click())
-                    onView(withId(R.id.open_transfer_center_when_sending_switch)).check(matches(not(isChecked())))
-                    scenario.recreate()
-                    onView(withId(R.id.open_transfer_center_when_sending_row)).perform(scrollTo())
-                    onView(withId(R.id.open_transfer_center_when_sending_switch)).check(matches(not(isChecked())))
-                }
-            }
-        } finally {
-            settings.setOpenTransferCenterWhenSending(originalAutoOpen)
         }
     }
 

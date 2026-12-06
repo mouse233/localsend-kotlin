@@ -158,13 +158,11 @@ class IncomingTransferManager(
         return true
     }
 
-    fun cancelCurrent(): Boolean = activeSessionId?.let(::cancelSession) == true
-
-    fun cancelSession(sessionId: String): Boolean {
-        if (sessionId !in sessions.keys) return false
+    fun cancelCurrent(): Boolean {
+        val sessionId = activeSessionId ?: return false
+        activeSessionId = null
         if (cancelledSessions.putIfAbsent(sessionId, true) != null) return false
         val session = sessions.remove(sessionId) ?: return false
-        if (activeSessionId == sessionId) activeSessionId = null
         session.files.values.filterNot { it.completed }.forEach {
             it.cancelled = true
             fileStore.discard(it.destination)

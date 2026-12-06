@@ -82,6 +82,7 @@ class TransferService : Service(), DiscoveryListener {
     private val screenAwakeLock = Any()
     private val activeScreenAwakeSessions = LinkedHashSet<String>()
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var outgoingScreenAwakeSessionId: String? = null
     private var activeNotificationTitle: String? = null
     private var activeNotificationProgress = 0
     private var hasActiveTransfer = false
@@ -102,7 +103,7 @@ class TransferService : Service(), DiscoveryListener {
     private val sessionSequence = AtomicLong()
     private val incomingFiles = LinkedHashMap<String, LinkedHashMap<String, ActiveTransferFile>>()
     private val outgoingFiles = LinkedHashMap<String, LinkedHashMap<String, ActiveTransferFile>>()
-    private val outgoingSessionsInProgress = LinkedHashMap<String, String>()
+    private val outgoingSessionsInProgress = LinkedHashSet<String>()
 
     override fun onCreate() {
         super.onCreate()
@@ -165,7 +166,7 @@ class TransferService : Service(), DiscoveryListener {
             removeFinishedTransferSessions(incomingFiles).isNotEmpty()
         }
         val removedOutgoing = synchronized(outgoingFiles) {
-            removeFinishedTransferSessions(outgoingFiles, outgoingSessionsInProgress.keys).isNotEmpty()
+            removeFinishedTransferSessions(outgoingFiles, outgoingSessionsInProgress).isNotEmpty()
         }
         if (removedIncoming || removedOutgoing) notifyListeners { it.onTransferHistoryCleared() }
     }
@@ -222,27 +223,19 @@ class TransferService : Service(), DiscoveryListener {
     }
 
     fun send(uris: List<Uri>, device: RemoteDevice, messageText: String? = null) {
-        if (serviceDestroyed) return
         val sequence = sessionSequence.incrementAndGet()
         val startedAtMillis = System.currentTimeMillis()
+        notificationGeneration++
+        cancellationRequested = false
+        hasActiveTransfer = true
+        lastTransferMessage = null
+        resetProgressDispatch()
+        resetTransferMetrics()
+        activeNotificationTitle = text(R.string.notification_uploading)
+        activeNotificationProgress = 0
         uploadClient.send(uris, device, messageText, object : UploadClient.Listener {
-            private var started = false
-            private var displayedSessionId: String? = null
-            private var screenAwakeSessionId: String? = null
-
-            override fun onStarted(fileCount: Int) {
-                started = true
-                notificationGeneration++
-                hasActiveTransfer = true
-                lastTransferMessage = null
-                resetProgressDispatch()
-                resetTransferMetrics()
-                activeNotificationProgress = 0
-                onStatus(text(R.string.upload_preparing_files, fileCount))
-            }
-
             override fun onStatus(message: String) {
-                if (!started) return
+                if (cancellationRequested) return
                 activeNotificationTitle = message
                 notifyProgress()
                 notifyListeners { it.onUploadStatus(message) }
@@ -267,8 +260,7 @@ class TransferService : Service(), DiscoveryListener {
                 }
                 synchronized(outgoingFiles) {
                     outgoingFiles[sessionId] = queue
-                    outgoingSessionsInProgress[sessionId] = sessionId
-                    displayedSessionId = sessionId
+                    outgoingSessionsInProgress += sessionId
                 }
                 notifyListeners { it.onOutgoingSessionPreparing(sessionId, queue.values.toList()) }
             }
@@ -285,16 +277,16 @@ class TransferService : Service(), DiscoveryListener {
                     }
                     outgoingFiles[sessionId] = accepted
                     outgoingSessionsInProgress.remove(preparationSessionId)
-                    outgoingSessionsInProgress[sessionId] = preparationSessionId
-                    displayedSessionId = sessionId
+                    outgoingSessionsInProgress += sessionId
                     accepted
                 }
                 beginScreenAwakeSession(sessionId)
-                screenAwakeSessionId = sessionId
+                outgoingScreenAwakeSessionId = sessionId
                 notifyListeners { it.onOutgoingSessionStarted(preparationSessionId, sessionId, queue.values.toList()) }
             }
 
             override fun onProgress(sessionId: String, fileId: String, fileName: String, fileIndex: Int, fileCount: Int, sent: Long, total: Long, totalSent: Long, totalBytes: Long) {
+                if (cancellationRequested) return
                 hasActiveTransfer = true
                 activeNotificationTitle = text(R.string.notification_uploading)
                 activeNotificationProgress = if (totalBytes > 0) ((totalSent * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
@@ -309,8 +301,8 @@ class TransferService : Service(), DiscoveryListener {
                     }
                     if (state != null) {
                         listener.onFileSendProgress(state)
-                        listener.onUploadProgress(fileName, fileIndex, fileCount, sent, total, totalSent, totalBytes)
                     }
+                    listener.onUploadProgress(fileName, fileIndex, fileCount, sent, total, totalSent, totalBytes)
                 }
             }
 
@@ -325,40 +317,30 @@ class TransferService : Service(), DiscoveryListener {
             }
 
             override fun onCompleted(names: List<String>) {
-                finish(ActiveTransferFile.Status.COMPLETED, text(R.string.upload_completed, names.joinToString(text(R.string.file_name_separator))))
+                outgoingScreenAwakeSessionId?.let(::endScreenAwakeSession)
+                outgoingScreenAwakeSessionId = null
+                resetProgressDispatch()
+                lastTransferMessage = text(R.string.upload_completed, names.joinToString(text(R.string.file_name_separator)))
+                finishOutgoingQueues(ActiveTransferFile.Status.COMPLETED)
+                cancellationRequested = false
+                hasActiveTransfer = hasActiveTransferEntries()
                 notifyListeners { it.onUploadCompleted(names) }
-            }
-
-            override fun onCancelled() {
-                val message = text(R.string.upload_cancelled)
-                finish(ActiveTransferFile.Status.CANCELLED, message)
-                notifyListeners { it.onTransferFinished(message) }
+                clearTransferNotification()
             }
 
             override fun onError(message: String) {
-                finish(ActiveTransferFile.Status.FAILED, message)
-                notifyListeners { it.onUploadError(message) }
-            }
-
-            private fun finish(status: ActiveTransferFile.Status, message: String) {
-                if (serviceDestroyed) return
-                screenAwakeSessionId?.let(::endScreenAwakeSession)
-                displayedSessionId?.let { finishOutgoingSession(it, status) }
+                outgoingScreenAwakeSessionId?.let(::endScreenAwakeSession)
+                outgoingScreenAwakeSessionId = null
+                val terminalStatus = if (cancellationRequested) ActiveTransferFile.Status.CANCELLED else ActiveTransferFile.Status.FAILED
+                finishOutgoingQueues(terminalStatus)
+                cancellationRequested = false
                 hasActiveTransfer = hasActiveTransferEntries()
+                resetProgressDispatch()
                 lastTransferMessage = message
-                if (!hasActiveTransfer) clearTransferNotification()
+                notifyListeners { it.onUploadError(message) }
+                clearTransferNotification()
             }
         })
-    }
-
-    fun cancelOutgoingSession(sessionId: String) {
-        // A confirmation dialog may have opened before the receiver assigned its ID.
-        val preparationId = synchronized(outgoingFiles) { outgoingSessionsInProgress[sessionId] } ?: sessionId
-        uploadClient.cancelOutgoing(preparationId)
-    }
-
-    fun cancelIncomingSession(sessionId: String) {
-        cancellationExecutor.execute { discoveryManager?.cancelIncomingTransfer(sessionId) }
     }
 
     fun cancelCurrent(stopService: Boolean = false) {
@@ -370,7 +352,7 @@ class TransferService : Service(), DiscoveryListener {
         endAllScreenAwakeSessions()
         if (stopService) removeNotificationsAndStopForeground()
         cancellationExecutor.execute {
-            if (stopService) uploadClient.cancelAll() else uploadClient.cancelCurrent()
+            uploadClient.cancelCurrent()
             // DiscoveryManager performs the peer cancellation synchronously
             // on this worker, before the local session is removed.
             discoveryManager?.cancelIncomingTransfer()
@@ -378,8 +360,7 @@ class TransferService : Service(), DiscoveryListener {
                 lastTransferMessage = text(R.string.upload_cancelled)
                 if (!stopService) {
                     cancellationRequested = false
-                    hasActiveTransfer = hasActiveTransferEntries()
-                    if (!hasActiveTransfer) clearTransferNotification()
+                    clearTransferNotification()
                 }
                 cancellationInProgress.set(false)
                 if (stopService) {
@@ -506,13 +487,15 @@ class TransferService : Service(), DiscoveryListener {
         files.sumOf { it.receivedBytes } to files.sumOf { it.totalBytes }
     }
 
-    private fun finishOutgoingSession(sessionId: String, status: ActiveTransferFile.Status) {
-        val updated = synchronized(outgoingFiles) {
-            outgoingSessionsInProgress.remove(sessionId)
-            finalizeOutgoingSessions(outgoingFiles, setOf(sessionId), status)
+    private fun finishOutgoingQueues(status: ActiveTransferFile.Status) {
+        val (sessionIds, updated) = synchronized(outgoingFiles) {
+            val sessionIds = outgoingSessionsInProgress.toSet()
+            val updated = finalizeOutgoingSessions(outgoingFiles, sessionIds, status)
+            outgoingSessionsInProgress.clear()
+            sessionIds to updated
         }
         updated.forEach { state -> notifyListeners { it.onFileSendProgress(state) } }
-        notifyListeners { it.onOutgoingSessionCompleted(sessionId) }
+        sessionIds.forEach { sessionId -> notifyListeners { it.onOutgoingSessionCompleted(sessionId) } }
     }
 
     private fun finishIncomingSession(sessionId: String, status: ActiveTransferFile.Status) {
@@ -645,7 +628,6 @@ class TransferService : Service(), DiscoveryListener {
 
     override fun onDestroy() {
         serviceDestroyed = true
-        uploadClient.close()
         TransferServiceState.markRunning(false)
         resolveIncoming(false)
         endAllScreenAwakeSessions()
@@ -755,7 +737,7 @@ class TransferService : Service(), DiscoveryListener {
     private fun clearTransferNotification() {
         val generation = ++notificationGeneration
         mainHandler.post {
-            if (generation != notificationGeneration || serviceDestroyed || hasActiveTransferEntries()) return@post
+            if (generation != notificationGeneration) return@post
             notificationManager().cancel(NOTIFICATION_ID)
             notificationManager().cancel(PROGRESS_NOTIFICATION_ID)
             // Return the foreground service to its idle notification after the

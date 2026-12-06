@@ -62,7 +62,7 @@
         android:padding="32dp"
         android:text="@string/transfer_center_empty"
         android:textColor="@color/secondary_text"
-        android:textSize="15sp" />
+        android:textSize="16sp" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/transfer_center_list"

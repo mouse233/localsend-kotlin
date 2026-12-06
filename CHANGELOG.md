@@ -1,29 +1,5 @@
 # Changelog
 
-## [v1.0.1] - 2026-12-06
-
-### Added
-
-- Added start-time sorting for sending and receiving sessions, with newest first by default. The sort order is shared between the Transfer center and Settings.
-- Added **Clear history** to remove finished sessions from the Transfer center while keeping active sessions.
-- Added a **Transfer** section in Settings with a switch to open the Transfer center when sending. The switch is on by default.
-
-### Changed
-
-- Grouped files into session cards and showed each session's start time using the system date and time formats.
-- Simplified the incoming file prompt to show **Reject** and **Accept** at the bottom, with settings and device verification under **Receive options**.
-- Made session headers more compact and kept their height consistent when **Cancel all** appears. File rows now replace byte progress with the final result.
-- Used medium weight for app bar titles across the app.
-- Rendered the in-app changelog as Markdown and showed the English or Simplified Chinese changelog according to the app language.
-- Simplified the device information summary to show the name, type, and model values, and removed the description below **Hide IPv6 bind addresses**.
-- Updated Gradle to 9.9.3, Android Gradle Plugin to 9.5.3, and OkHttp to 5.5.1. The app now compiles against Android API 37.
-
-### Fixed
-
-- Kept sending and receiving sessions in start-time order as outgoing files finish preparation (issue #63).
-- Showed newly queued sends in the Transfer center while an earlier send is waiting for the receiver.
-- Fixed cancellation while waiting for the receiver to accept. **Cancel all** applies to the selected session, and cancelling the current send lets the queue advance.
-
 ## [v1.0.0] - 2026-11-29
 
 The first stable release of LocalSend Kotlin.
