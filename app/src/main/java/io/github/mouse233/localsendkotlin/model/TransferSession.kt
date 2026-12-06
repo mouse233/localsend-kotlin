@@ -4,6 +4,7 @@ package io.github.mouse233.localsendkotlin.model
 data class TransferSession(
     val sessionId: String,
     val direction: ActiveTransferFile.Direction,
+    val startedAtMillis: Long,
     val files: List<ActiveTransferFile>
 )
 
@@ -21,6 +22,7 @@ fun groupTransferSessions(files: List<ActiveTransferFile>, sortOrder: TransferSo
         TransferSession(
             sessionId = key.sessionId,
             direction = key.direction,
+            startedAtMillis = groupedFiles.first().sessionStartedAtMillis,
             files = groupedFiles.toList()
         )
     }

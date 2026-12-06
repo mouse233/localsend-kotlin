@@ -1,8 +1,11 @@
 package io.github.mouse233.localsendkotlin.ui
 
 import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
+import android.text.format.DateFormat
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -10,6 +13,7 @@ import android.widget.Button
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.os.ConfigurationCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -20,6 +24,8 @@ import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.model.groupTransferSessions
 import io.github.mouse233.localsendkotlin.model.isCancelled
 import io.github.mouse233.localsendkotlin.model.isFinishedTransferSession
+import java.util.Date
+import java.util.Locale
 
 class ActiveTransferAdapter(
     private val onCancelFile: (String, String) -> Unit,
@@ -49,6 +55,10 @@ class ActiveTransferAdapter(
 
                 var start = firstVisible
                 while (start <= lastVisible) {
+                    if (rows[start] is Row.DateLabel) {
+                        start++
+                        continue
+                    }
                     var end = start
                     while (end < lastVisible && rows[end + 1] is Row.File) end++
 
@@ -85,7 +95,10 @@ class ActiveTransferAdapter(
         val sessions = groupTransferSessions(newFiles, sortOrder)
         val canClearHistory = sessions.any { it.files.isFinishedTransferSession() }
         val newRows = sessions.flatMap { session ->
-            listOf(Row.Header(session)) + session.files.map { Row.File(it) }
+            listOf(
+                Row.DateLabel(session.sessionId, session.direction, session.startedAtMillis),
+                Row.Header(session)
+            ) + session.files.map { Row.File(it) }
         }
         if (rows == newRows) return canClearHistory
         val oldRows = rows.toList()
@@ -102,24 +115,45 @@ class ActiveTransferAdapter(
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
-        val layout = if (viewType == VIEW_TYPE_HEADER) R.layout.item_transfer_session else R.layout.item_active_transfer
+        val layout = when (viewType) {
+            VIEW_TYPE_DATE -> R.layout.item_transfer_session_date
+            VIEW_TYPE_HEADER -> R.layout.item_transfer_session
+            else -> R.layout.item_active_transfer
+        }
         val itemView = LayoutInflater.from(parent.context).inflate(layout, parent, false)
         ThemeColors.apply(itemView)
-        return if (viewType == VIEW_TYPE_HEADER) HeaderViewHolder(itemView) else FileViewHolder(itemView)
+        return when (viewType) {
+            VIEW_TYPE_DATE -> DateViewHolder(itemView as TextView)
+            VIEW_TYPE_HEADER -> HeaderViewHolder(itemView)
+            else -> FileViewHolder(itemView)
+        }
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         when (val row = rows[position]) {
+            is Row.DateLabel -> (holder as DateViewHolder).bind(row.startedAtMillis)
             is Row.Header -> (holder as HeaderViewHolder).bind(row.session, checksumProgress[row.session.sessionId], onCancelSession)
             is Row.File -> (holder as FileViewHolder).bind(row.file, onCancelFile)
         }
     }
 
-    override fun getItemViewType(position: Int) = if (rows[position] is Row.Header) VIEW_TYPE_HEADER else VIEW_TYPE_FILE
+    override fun getItemViewType(position: Int) = when (rows[position]) {
+        is Row.DateLabel -> VIEW_TYPE_DATE
+        is Row.Header -> VIEW_TYPE_HEADER
+        is Row.File -> VIEW_TYPE_FILE
+    }
     override fun getItemCount() = rows.size
 
     private sealed class Row {
         abstract val key: String
+
+        data class DateLabel(
+            val sessionId: String,
+            val direction: ActiveTransferFile.Direction,
+            val startedAtMillis: Long
+        ) : Row() {
+            override val key = "date:$direction:$sessionId"
+        }
 
         data class Header(val session: TransferSession) : Row() {
             override val key = "header:${session.direction}:${session.sessionId}"
@@ -131,6 +165,18 @@ class ActiveTransferAdapter(
     }
 
     open class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView)
+
+    private class DateViewHolder(private val label: TextView) : ViewHolder(label) {
+        fun bind(startedAtMillis: Long) {
+            // The surrounding Activity may use a different, app-selected locale.
+            val systemLocale = ConfigurationCompat.getLocales(Resources.getSystem().configuration)[0] ?: Locale.getDefault()
+            val context = label.context.createConfigurationContext(Configuration().apply { setLocale(systemLocale) })
+            val startedAt = Date(startedAtMillis)
+            val date = DateFormat.getDateFormat(context).format(startedAt)
+            val time = DateFormat.getTimeFormat(context).format(startedAt)
+            label.text = "$date $time"
+        }
+    }
 
     class HeaderViewHolder(itemView: View) : ViewHolder(itemView) {
         private val title: TextView = itemView.findViewById(R.id.transfer_session_title)
@@ -207,6 +253,7 @@ class ActiveTransferAdapter(
     companion object {
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_FILE = 1
+        private const val VIEW_TYPE_DATE = 2
 
         private fun formatBytes(bytes: Long): String = when {
             bytes < 1024 -> "$bytes B"

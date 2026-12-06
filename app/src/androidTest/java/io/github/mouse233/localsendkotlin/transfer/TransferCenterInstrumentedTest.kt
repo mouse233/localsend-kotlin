@@ -4,12 +4,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.text.format.DateFormat
 import android.view.View
 import android.widget.TextView
 import androidx.core.content.FileProvider
+import androidx.core.os.ConfigurationCompat
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
@@ -38,6 +43,8 @@ import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import java.io.File
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.hamcrest.CoreMatchers.allOf
@@ -81,12 +88,17 @@ class TransferCenterInstrumentedTest {
                     val device = RemoteDevice("Test peer", "Test", "desktop", "", "127.0.0.1", peer.listeningPort, "http", true)
                     instrumentation.runOnMainSync { service.send(listOf(uri), device) }
                     assertTrue("Sender did not start preparation", peer.prepareRequested.await(10, TimeUnit.SECONDS))
+                    val startedAt = service.transferFilesSnapshot().single { it.fileName == outgoingFile.name }.sessionStartedAtMillis
                     instrumentation.runOnMainSync {
                         service.onIncomingSessionPrepared("receive", receiveRequest("part-a.txt", "part-b.txt"))
                         service.onFileReceiveCancelled("receive", "part-a.txt", "part-a.txt", sessionComplete = false)
                     }
                     peer.releasePrepare.countDown()
                     awaitCompletedSend(service)
+                    assertEquals(
+                        startedAt,
+                        service.transferFilesSnapshot().single { it.sessionId == "test-upload" }.sessionStartedAtMillis
+                    )
                     assertTrue(fileTop("part-a.txt") < fileTop(outgoingFile.name))
                 }
 
@@ -134,11 +146,13 @@ class TransferCenterInstrumentedTest {
                 service.onIncomingSessionPrepared("finished", receiveRequest("finished.txt"))
                 service.onFileReceiveCancelled("finished", "finished.txt", "finished.txt", sessionComplete = true)
             }
+            val startedAt = service.transferFilesSnapshot().single { it.sessionId == "finished" }.sessionStartedAtMillis
             for ((language, oldestFirst) in listOf(AppLocale.ENGLISH to "Oldest to newest", AppLocale.CHINESE to "最早在前")) {
                 val sortTitle = if (language == AppLocale.ENGLISH) "Transfer sort order" else "传输排序方式"
                 settings.setLanguage(language)
                 settings.setTransferSortOrder(TransferSortOrder.NEWEST_FIRST)
                 ActivityScenario.launch(TransferCenterActivity::class.java).use {
+                    assertDateAboveSession(startedAt)
                     onView(withId(R.id.transfer_center_clear_history)).perform(click())
                     val message = AppLocale.text(context, R.string.transfer_clear_history_message)
                     assertFullText(message)
@@ -246,6 +260,24 @@ class TransferCenterInstrumentedTest {
             assertTrue("Text is truncated: $text", (0 until label.lineCount).all { label.layout.getEllipsisCount(it) == 0 })
             assertTrue("Text is clipped: $text", label.layout.height <= label.height - label.compoundPaddingTop - label.compoundPaddingBottom)
         }
+    }
+
+    private fun assertDateAboveSession(timestamp: Long) {
+        val systemLocale = ConfigurationCompat.getLocales(Resources.getSystem().configuration)[0] ?: Locale.getDefault()
+        val systemContext = context.createConfigurationContext(Configuration().apply { setLocale(systemLocale) })
+        val date = Date(timestamp)
+        val expected = DateFormat.getDateFormat(systemContext).format(date) + " " + DateFormat.getTimeFormat(systemContext).format(date)
+        onView(withId(R.id.transfer_session_date))
+            .check(matches(isDisplayed()))
+            .check(matches(withText(expected)))
+            .check { view, missing ->
+                if (missing != null) throw missing
+                val list = view.parent as RecyclerView
+                val header = list.findViewHolderForAdapterPosition(list.getChildAdapterPosition(view) + 1)?.itemView
+                    ?: error("Missing session header")
+                assertTrue(view.bottom < header.top)
+                assertTrue(header.findViewById<TextView>(R.id.transfer_session_title) != null)
+            }
     }
 
     private class WaitingUploadPeer : NanoHTTPD("127.0.0.1", 0) {

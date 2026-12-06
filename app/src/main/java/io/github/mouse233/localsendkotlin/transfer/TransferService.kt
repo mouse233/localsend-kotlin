@@ -224,6 +224,7 @@ class TransferService : Service(), DiscoveryListener {
 
     fun send(uris: List<Uri>, device: RemoteDevice, messageText: String? = null) {
         val sequence = sessionSequence.incrementAndGet()
+        val startedAtMillis = System.currentTimeMillis()
         notificationGeneration++
         cancellationRequested = false
         hasActiveTransfer = true
@@ -254,7 +255,7 @@ class TransferService : Service(), DiscoveryListener {
                 files.forEach { file ->
                     queue[file.id] = ActiveTransferFile(
                         sessionId, file.id, file.fileName, 0L, file.size,
-                        ActiveTransferFile.Status.WAITING, sequence, ActiveTransferFile.Direction.OUTGOING
+                        ActiveTransferFile.Status.WAITING, sequence, startedAtMillis, ActiveTransferFile.Direction.OUTGOING
                     )
                 }
                 synchronized(outgoingFiles) {
@@ -414,10 +415,14 @@ class TransferService : Service(), DiscoveryListener {
 
     override fun onIncomingSessionPrepared(sessionId: String, request: IncomingTransferManager.PrepareUploadRequest) {
         val sequence = sessionSequence.incrementAndGet()
+        val startedAtMillis = System.currentTimeMillis()
         beginScreenAwakeSession(sessionId)
         val files = LinkedHashMap<String, ActiveTransferFile>()
         request.files.forEach { (fileId, file) ->
-            files[fileId] = ActiveTransferFile(sessionId, fileId, file.fileName, 0L, file.size, ActiveTransferFile.Status.WAITING, sequence)
+            files[fileId] = ActiveTransferFile(
+                sessionId, fileId, file.fileName, 0L, file.size,
+                ActiveTransferFile.Status.WAITING, sequence, startedAtMillis
+            )
         }
         synchronized(incomingFiles) {
             incomingFiles[sessionId] = files

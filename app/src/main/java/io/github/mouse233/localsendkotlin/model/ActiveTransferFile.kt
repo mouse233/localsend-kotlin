@@ -9,6 +9,7 @@ data class ActiveTransferFile(
     val totalBytes: Long,
     val status: Status,
     val sessionSequence: Long,
+    val sessionStartedAtMillis: Long,
     val direction: Direction = Direction.INCOMING
 ) {
     val isActive: Boolean get() = status == Status.WAITING || status == Status.TRANSFERRING
