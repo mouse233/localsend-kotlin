@@ -4,8 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.view.View
 import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
@@ -14,9 +16,11 @@ import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.hasDescendant
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isEnabled
 import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.test.espresso.matcher.ViewMatchers.withParent
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.gson.Gson
@@ -36,6 +40,7 @@ import io.github.mouse233.localsendkotlin.settings.AppSettings
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import org.hamcrest.CoreMatchers.allOf
 import org.hamcrest.CoreMatchers.not
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -87,6 +92,8 @@ class TransferCenterInstrumentedTest {
 
                 ActivityScenario.launch(TransferCenterActivity::class.java).use {
                     assertTrue(fileTop("part-a.txt") < fileTop(outgoingFile.name))
+                    assertSessionSummary(R.string.transfer_session_sending, 1, outgoingFile.length(), outgoingFile.length(), canCancel = false)
+                    assertSessionSummary(R.string.transfer_session_receiving, 2, 0L, 24L, canCancel = true)
                     onView(withId(R.id.transfer_center_clear_history)).perform(click())
                     onView(withId(android.R.id.button2)).perform(click())
                     onView(withText(outgoingFile.name)).check(matches(isDisplayed()))
@@ -205,6 +212,31 @@ class TransferCenterInstrumentedTest {
             view.getLocationOnScreen(location)
         }
         return location[1]
+    }
+
+    private fun assertSessionSummary(sessionTitle: Int, fileCount: Int, transferred: Long, total: Long, canCancel: Boolean) {
+        val expected = AppLocale.text(context, R.string.transfer_session_summary, fileCount, "$transferred B", "$total B")
+        onView(allOf(withId(R.id.transfer_session_summary), withParent(hasDescendant(withText(sessionTitle)))))
+            .check(matches(isDisplayed()))
+            .check(matches(withText(expected)))
+            .check { view, missing ->
+                if (missing != null) throw missing
+                val summary = view as TextView
+                val labels = summary.parent as View
+                val title = labels.findViewById<TextView>(R.id.transfer_session_title)
+                assertEquals(title.textSize, summary.textSize, 0f)
+                assertEquals(false, title.typeface.isBold)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) assertEquals(400, title.typeface.weight)
+
+                val header = labels.parent as View
+                val cancel = header.findViewById<View>(R.id.transfer_session_cancel)
+                assertEquals(if (canCancel) View.VISIBLE else View.GONE, cancel.visibility)
+                if (canCancel) {
+                    val labelCenter = (labels.top + labels.bottom) / 2f
+                    val cancelCenter = (cancel.top + cancel.bottom) / 2f
+                    assertEquals(labelCenter, cancelCenter, 1f)
+                }
+            }
     }
 
     private fun assertFullText(text: String) {
