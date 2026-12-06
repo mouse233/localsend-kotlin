@@ -26,13 +26,31 @@
             android:tint="@android:color/white" />
 
         <TextView
+            style="@style/TopAppBarTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="@string/transfer_center"
-            android:textColor="@android:color/white"
-            android:textSize="20sp"
-            android:textStyle="bold" />
+            android:text="@string/transfer_center" />
+
+        <ImageButton
+            android:id="@+id/transfer_center_sort"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/transfer_sort_order"
+            android:padding="12dp"
+            android:src="@drawable/ic_sort"
+            android:tint="@android:color/white" />
+
+        <ImageButton
+            android:id="@+id/transfer_center_clear_history"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/transfer_clear_history"
+            android:padding="12dp"
+            android:src="@drawable/ic_delete"
+            android:tint="@android:color/white" />
 
     </LinearLayout>
 
@@ -51,6 +69,7 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:clipToPadding="false"
-        android:padding="8dp" />
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="10dp" />
 </LinearLayout>

@@ -12,9 +12,7 @@ internal fun <Queue : MutableMap<String, ActiveTransferFile>> finalizeOutgoingSe
     val updated = mutableListOf<ActiveTransferFile>()
     sessionIds.forEach { sessionId ->
         outgoingFiles[sessionId]?.values?.toList()?.forEach { file ->
-            if (file.status != ActiveTransferFile.Status.WAITING &&
-                file.status != ActiveTransferFile.Status.TRANSFERRING
-            ) return@forEach
+            if (!file.isActive) return@forEach
             val finished = file.copy(
                 receivedBytes = if (status == ActiveTransferFile.Status.COMPLETED) file.totalBytes else file.receivedBytes,
                 status = status

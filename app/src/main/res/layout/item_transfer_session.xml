@@ -2,13 +2,11 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="4dp"
-    android:background="@drawable/device_item_background"
     android:orientation="vertical"
     android:paddingStart="12dp"
-    android:paddingTop="10dp"
+    android:paddingTop="8dp"
     android:paddingEnd="12dp"
-    android:paddingBottom="10dp">
+    android:paddingBottom="8dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -27,8 +25,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:textColor="@color/primary_text"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:textSize="14sp"
+                android:textStyle="normal" />
 
             <TextView
                 android:id="@+id/transfer_session_summary"
@@ -37,16 +35,6 @@
                 android:layout_marginTop="2dp"
                 android:textColor="@color/secondary_text"
                 android:textSize="14sp" />
-
-            <ProgressBar
-                android:id="@+id/transfer_session_progress"
-                style="?android:attr/progressBarStyleHorizontal"
-                android:layout_width="match_parent"
-                android:layout_height="4dp"
-                android:layout_marginTop="8dp"
-                android:max="100"
-                android:progress="0"
-                android:visibility="gone" />
         </LinearLayout>
 
         <Button
@@ -57,4 +45,14 @@
             android:text="@string/cancel_transfer"
             android:textAllCaps="false" />
     </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/transfer_session_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:layout_marginTop="8dp"
+        android:max="100"
+        android:progress="0"
+        android:visibility="gone" />
 </LinearLayout>

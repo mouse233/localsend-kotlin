@@ -7,6 +7,7 @@ import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
 import android.text.InputType
+import android.view.View
 import android.widget.EditText
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -14,18 +15,23 @@ import androidx.recyclerview.widget.RecyclerView
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
 import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
+import io.github.mouse233.localsendkotlin.model.TransferSortOrder
+import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.transfer.IncomingReceiveOptions
 import io.github.mouse233.localsendkotlin.transfer.IncomingTransferManager
 import io.github.mouse233.localsendkotlin.transfer.TransferService
-import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.ui.ActiveTransferAdapter
 import io.github.mouse233.localsendkotlin.ui.SystemBars
 import io.github.mouse233.localsendkotlin.ui.ThemeColors
+import io.github.mouse233.localsendkotlin.ui.showTransferSortOrderDialog
 
-/** Displays active incoming and outgoing sessions independently of the home screen. */
+/** Displays current and finished transfer sessions from the background service. */
 class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
+    private lateinit var settings: AppSettings
     private lateinit var empty: TextView
-    private val files = LinkedHashMap<String, ActiveTransferFile>()
+    private lateinit var list: RecyclerView
+    private lateinit var clearHistoryButton: View
+    private var sortOrder = TransferSortOrder.NEWEST_FIRST
     private val adapter = ActiveTransferAdapter(
         onCancelFile = { sessionId, fileId -> transferService?.cancelIncomingFile(sessionId, fileId) },
         onCancelSession = { confirmCancelSession() }
@@ -41,7 +47,7 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             transferService = null
-            bound = false
+            refresh()
         }
     }
 
@@ -50,11 +56,23 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
         SystemBars.apply(this)
         setContentView(R.layout.activity_transfer_center)
         ThemeColors.apply(this)
+        settings = AppSettings(this)
         empty = findViewById(R.id.transfer_center_empty)
-        findViewById<android.view.View>(R.id.transfer_center_back_button).setOnClickListener { finish() }
-        findViewById<RecyclerView>(R.id.transfer_center_list).apply {
+        clearHistoryButton = findViewById<View>(R.id.transfer_center_clear_history).apply {
+            setOnClickListener { confirmClearHistory() }
+        }
+        findViewById<View>(R.id.transfer_center_sort).setOnClickListener {
+            showTransferSortOrderDialog(this, settings) {
+                sortOrder = settings.transferSortOrder()
+                refresh()
+                if (adapter.itemCount > 0) list.scrollToPosition(0)
+            }
+        }
+        findViewById<View>(R.id.transfer_center_back_button).setOnClickListener { finish() }
+        list = findViewById<RecyclerView>(R.id.transfer_center_list).apply {
             layoutManager = LinearLayoutManager(this@TransferCenterActivity)
             adapter = this@TransferCenterActivity.adapter
+            addItemDecoration(this@TransferCenterActivity.adapter.sessionCardDecoration(context))
             itemAnimator = null
         }
         refresh()
@@ -64,14 +82,15 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
         super.onStart()
         SystemBars.apply(this)
         ThemeColors.apply(this)
+        sortOrder = settings.transferSortOrder()
         if (!bound) {
-            bindService(Intent(this, TransferService::class.java), connection, BIND_AUTO_CREATE)
-            bound = true
+            bound = bindService(Intent(this, TransferService::class.java), connection, BIND_AUTO_CREATE)
         }
     }
 
     override fun onStop() {
         transferService?.removeListener(this)
+        transferService = null
         if (bound) {
             unbindService(connection)
             bound = false
@@ -93,61 +112,41 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
             .setMessage(content)
             .setNegativeButton(R.string.incoming_request_reject) { _, _ -> decide(null) }
             .setPositiveButton(if (message == null) R.string.incoming_request_accept else R.string.close) { _, _ ->
-                decide(IncomingReceiveOptions.forAll(request, AppSettings(this)))
+                decide(IncomingReceiveOptions.forAll(request, settings))
             }
             .setOnCancelListener { decide(null) }
             .create()
             .also { it.show(); ThemeColors.apply(it) }
     }
 
-    override fun onIncomingSessionPrepared(sessionId: String, request: IncomingTransferManager.PrepareUploadRequest) {
-        request.files.forEach { (fileId, file) ->
-            put(ActiveTransferFile(sessionId, fileId, file.fileName, 0L, file.size, ActiveTransferFile.Status.WAITING))
-        }
-    }
+    override fun onIncomingSessionPrepared(sessionId: String, request: IncomingTransferManager.PrepareUploadRequest) =
+        refresh(followLatest = true)
 
-    override fun onOutgoingSessionPreparing(sessionId: String, files: List<ActiveTransferFile>) {
-        files.forEach(::put)
-    }
+    override fun onOutgoingSessionPreparing(sessionId: String, files: List<ActiveTransferFile>) =
+        refresh(followLatest = true)
 
     override fun onOutgoingChecksumProgress(sessionId: String, current: Int, total: Int) {
         adapter.setChecksumProgress(sessionId, current, total)
     }
 
-    override fun onOutgoingSessionPrepared(sessionId: String, files: List<ActiveTransferFile>) {
-        files.forEach(::put)
-    }
+    override fun onOutgoingSessionPrepared(sessionId: String, files: List<ActiveTransferFile>) = Unit
 
     override fun onOutgoingSessionStarted(preparationSessionId: String, sessionId: String, files: List<ActiveTransferFile>) {
         adapter.clearChecksumProgress(preparationSessionId)
-        this.files.entries.removeAll { it.value.sessionId == preparationSessionId }
-        files.forEach(::put)
-        refresh()
+        refresh(followLatest = true)
     }
 
-    override fun onActiveTransfersRestored(files: List<ActiveTransferFile>) {
-        this.files.clear()
-        files.forEach(::put)
-        refresh()
-    }
+    override fun onActiveTransfersRestored(files: List<ActiveTransferFile>) = refresh()
 
-    override fun onFileReceiveProgress(file: ActiveTransferFile) {
-        put(file)
-    }
+    override fun onTransferHistoryCleared() = refresh()
 
-    override fun onFileSendProgress(file: ActiveTransferFile) {
-        put(file)
-    }
+    override fun onFileReceiveProgress(file: ActiveTransferFile) = refresh()
 
-    override fun onFileReceiveCancelled(file: ActiveTransferFile, sessionComplete: Boolean) {
-        put(file)
-    }
+    override fun onFileSendProgress(file: ActiveTransferFile) = refresh()
 
-    override fun onFileReceived(sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean) {
-        this.files["$sessionId:$fileId"]?.let {
-            put(it.copy(receivedBytes = it.totalBytes, status = ActiveTransferFile.Status.COMPLETED))
-        }
-    }
+    override fun onFileReceiveCancelled(file: ActiveTransferFile, sessionComplete: Boolean) = refresh()
+
+    override fun onFileReceived(sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean) = refresh()
 
     override fun onIncomingSessionCompleted(sessionId: String) = refresh()
     override fun onOutgoingSessionCompleted(sessionId: String) {
@@ -190,25 +189,33 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
     override fun onUploadProgress(fileName: String, fileIndex: Int, fileCount: Int, sent: Long, total: Long, totalSent: Long, totalBytes: Long) {
     }
 
-    override fun onTransferStateRestored(title: String, percent: Int) { refresh() }
-    override fun onTransferFinished(message: String) { refresh() }
-    override fun onUploadCompleted(names: List<String>) { refresh() }
-    override fun onUploadError(message: String) { refresh() }
+    override fun onTransferStateRestored(title: String, percent: Int) = Unit
+    override fun onTransferFinished(message: String) = Unit
+    override fun onUploadCompleted(names: List<String>) = Unit
+    override fun onUploadError(message: String) = Unit
 
-    private fun put(file: ActiveTransferFile) {
-        files["${file.sessionId}:${file.fileId}"] = file
-        refresh()
+    private fun refresh(followLatest: Boolean = false) {
+        // A progress callback posted before clearing history must not restore an old row.
+        val files = transferService?.transferFilesSnapshot().orEmpty()
+        val atTop = followLatest && sortOrder == TransferSortOrder.NEWEST_FIRST && !list.canScrollVertically(-1)
+        clearHistoryButton.isEnabled = adapter.submitFiles(files, sortOrder)
+        clearHistoryButton.alpha = if (clearHistoryButton.isEnabled) 1f else 0.38f
+        empty.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
+        list.visibility = if (files.isEmpty()) View.GONE else View.VISIBLE
+        if (atTop && files.isNotEmpty()) list.scrollToPosition(0)
     }
 
-    private fun refresh() {
-        adapter.submitFiles(files.values.toList())
-        val hasFiles = files.isNotEmpty()
-        empty.visibility = if (hasFiles) android.view.View.GONE else android.view.View.VISIBLE
-        findViewById<RecyclerView>(R.id.transfer_center_list).visibility = if (hasFiles) android.view.View.VISIBLE else android.view.View.GONE
+    private fun confirmClearHistory() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.transfer_clear_history_title)
+            .setMessage(R.string.transfer_clear_history_message)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.transfer_clear_history) { _, _ -> transferService?.clearFinishedTransferSessions() }
+            .show()
+            .also { ThemeColors.apply(it) }
     }
 
     private fun confirmCancelSession() {
-        if (files.isEmpty()) return
         AlertDialog.Builder(this)
             .setTitle(R.string.cancel_all_transfers_title)
             .setMessage(R.string.cancel_all_transfers_message)

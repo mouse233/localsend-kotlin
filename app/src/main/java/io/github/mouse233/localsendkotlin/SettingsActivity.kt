@@ -29,6 +29,8 @@ import io.github.mouse233.localsendkotlin.transfer.TransferService
 import io.github.mouse233.localsendkotlin.transfer.TransferServiceState
 import io.github.mouse233.localsendkotlin.ui.SystemBars
 import io.github.mouse233.localsendkotlin.ui.ThemeColors
+import io.github.mouse233.localsendkotlin.ui.labelRes
+import io.github.mouse233.localsendkotlin.ui.showTransferSortOrderDialog
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -38,6 +40,7 @@ class SettingsActivity : LocalizedActivity() {
     private lateinit var languageValue: TextView
     private lateinit var themeColorSwatch: View
     private lateinit var darkModeValue: TextView
+    private lateinit var transferSortOrderValue: TextView
     private lateinit var portValue: TextView
     private lateinit var multicastAddressValue: TextView
     private lateinit var networkInterfacesValue: TextView
@@ -55,6 +58,7 @@ class SettingsActivity : LocalizedActivity() {
         languageValue = findViewById(R.id.language_value)
         themeColorSwatch = findViewById(R.id.theme_color_swatch)
         darkModeValue = findViewById(R.id.dark_mode_value)
+        transferSortOrderValue = findViewById(R.id.transfer_sort_order_value)
         portValue = findViewById(R.id.port_value)
         multicastAddressValue = findViewById(R.id.multicast_address_value)
         networkInterfacesValue = findViewById(R.id.network_interfaces_value)
@@ -78,6 +82,9 @@ class SettingsActivity : LocalizedActivity() {
             }
         }
         findViewById<android.view.View>(R.id.keep_screen_awake_row).setOnClickListener { keepScreenAwakeSwitch.toggle() }
+        findViewById<View>(R.id.transfer_sort_order_row).setOnClickListener {
+            showTransferSortOrderDialog(this, settings, ::refreshTransferSortOrder)
+        }
         val checksumSwitch = findViewById<Switch>(R.id.checksum_switch).apply {
             isChecked = settings.createChecksums()
             setOnCheckedChangeListener { _, checked -> settings.setCreateChecksums(checked) }
@@ -442,6 +449,15 @@ class SettingsActivity : LocalizedActivity() {
             }
         }
         receiveDirectoryValue.text = settings.receiveDirectoryName() ?: getString(R.string.settings_default_receive_directory)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshTransferSortOrder()
+    }
+
+    private fun refreshTransferSortOrder() {
+        transferSortOrderValue.setText(settings.transferSortOrder().labelRes)
     }
 
     private fun networkInterfaceSummary(): String {
