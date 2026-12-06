@@ -28,9 +28,11 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Menu
+import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.EditText
@@ -39,6 +41,8 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.github.mouse233.localsendkotlin.model.ReceivedFile
@@ -256,7 +260,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             pendingVerificationDecision = null
             if (request != null && decide != null) {
                 if (request.messageText() != null) showIncomingMessage(request, decide)
-                else showIncomingRequest(request, decide, pendingReceiveSettingsOptions)
+                else showIncomingRequest(request, decide, pendingReceiveSettingsOptions, optionsExpanded = true)
             }
             return
         }
@@ -278,7 +282,9 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
                     data?.getBooleanExtra(ReceiveSettingsActivity.EXTRA_SAVE_TO_GALLERY, false) == true
                 )
             }
-            if (request != null && decide != null) showIncomingRequest(request, decide, pendingReceiveSettingsOptions)
+            if (request != null && decide != null) {
+                showIncomingRequest(request, decide, pendingReceiveSettingsOptions, optionsExpanded = true)
+            }
             return
         }
         if ((requestCode == FILE_REQUEST || requestCode == MEDIA_REQUEST) && resultCode == RESULT_OK) {
@@ -470,6 +476,10 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
 
     private fun openTransferCenter() {
         startActivity(Intent(this, TransferCenterActivity::class.java))
+    }
+
+    private fun openTransferCenterForSend() {
+        if (settings.openTransferCenterWhenSending()) openTransferCenter()
     }
 
     private fun persistReadPermissions(uris: List<Uri>) {
@@ -741,7 +751,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             transferService?.let {
                 clearPendingFiles()
                 it.sendManual(files, endpoint, message)
-                openTransferCenter()
+                openTransferCenterForSend()
             } ?: Toast.makeText(this, R.string.service_starting, Toast.LENGTH_SHORT).show()
         }
     }
@@ -927,7 +937,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             pendingSendSheet?.dismiss()
             clearPendingFiles()
             it.send(files, device, message)
-            openTransferCenter()
+            openTransferCenterForSend()
         } ?: Toast.makeText(this, R.string.service_starting, Toast.LENGTH_SHORT).show()
     }
 
@@ -1115,40 +1125,55 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         ThemeColors.apply(dialog)
     }
 
-    private fun showIncomingRequest(request: IncomingTransferManager.PrepareUploadRequest, decide: (IncomingReceiveOptions?) -> Unit, options: IncomingReceiveOptions?) {
-        val content = layoutInflater.inflate(R.layout.dialog_incoming_request, null)
+    private fun showIncomingRequest(
+        request: IncomingTransferManager.PrepareUploadRequest,
+        decide: (IncomingReceiveOptions?) -> Unit,
+        options: IncomingReceiveOptions?,
+        optionsExpanded: Boolean = false
+    ) {
+        val content = layoutInflater.inflate(R.layout.dialog_incoming_file_request, null)
         content.findViewById<TextView>(R.id.incoming_file_list).text = request.files.values.joinToString("\n") { "${it.fileName} (${formatBytes(it.size)})" }
-        val dialog = AlertDialog.Builder(this).setTitle(getString(R.string.incoming_request_title, request.info.alias)).setView(content)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.incoming_request_title, request.info.alias))
+            .setView(content)
             .setNegativeButton(R.string.incoming_request_reject) { _, _ -> decide(null) }
-            .setNeutralButton(R.string.incoming_settings) { _, _ ->
-                pendingReceiveSettingsRequest = request
-                pendingReceiveSettingsDecision = decide
-                pendingReceiveSettingsOptions = options
-                startActivityForResult(ReceiveSettingsActivity.intent(this, request, options), RECEIVE_SETTINGS_REQUEST)
-            }
             .setPositiveButton(R.string.incoming_request_accept) { _, _ ->
                 decide(options)
                 openTransferCenter()
             }
-            .setOnCancelListener { decide(null) }.create()
-        dialog.show()
-        val settingsButton = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-        val buttonPanel = settingsButton?.parent as? android.view.ViewGroup
-        if (settingsButton != null && buttonPanel != null) {
-            val verifyButton = android.widget.Button(this, null, android.R.attr.buttonBarNeutralButtonStyle).apply {
-                setText(R.string.verification_title)
-                isAllCaps = true
-                setOnClickListener {
-                    pendingVerificationRequest = request
-                    pendingVerificationDecision = decide
-                    pendingReceiveSettingsOptions = options
-                    dialog.dismiss()
-                    startActivityForResult(Intent(this@MainActivity, VerificationActivity::class.java).putExtra(VerificationActivity.EXTRA_FINGERPRINT, request.info.fingerprint), VERIFICATION_REQUEST)
-                }
-            }
-            val settingsIndex = buttonPanel.indexOfChild(settingsButton)
-            buttonPanel.addView(verifyButton, settingsIndex)
+            .setOnCancelListener { decide(null) }
+            .create()
+        val toggle = content.findViewById<View>(R.id.incoming_options_toggle)
+        val controls = content.findViewById<View>(R.id.incoming_options)
+        val indicator = content.findViewById<ImageView>(R.id.incoming_options_indicator)
+        indicator.imageTintList = ColorStateList.valueOf(ThemeColors.primaryColor(this))
+        fun setOptionsExpanded(expanded: Boolean) {
+            controls.isVisible = expanded
+            indicator.rotation = if (expanded) 180f else 0f
+            ViewCompat.setStateDescription(
+                toggle,
+                getString(if (expanded) R.string.incoming_options_expanded else R.string.incoming_options_collapsed)
+            )
         }
+        setOptionsExpanded(optionsExpanded)
+        toggle.setOnClickListener { setOptionsExpanded(!controls.isVisible) }
+        content.findViewById<View>(R.id.incoming_options_settings).setOnClickListener {
+            pendingReceiveSettingsRequest = request
+            pendingReceiveSettingsDecision = decide
+            pendingReceiveSettingsOptions = options
+            dialog.dismiss()
+            startActivityForResult(ReceiveSettingsActivity.intent(this, request, options), RECEIVE_SETTINGS_REQUEST)
+        }
+        content.findViewById<View>(R.id.incoming_options_verify).setOnClickListener {
+            pendingVerificationRequest = request
+            pendingVerificationDecision = decide
+            pendingReceiveSettingsOptions = options
+            dialog.dismiss()
+            val intent = Intent(this, VerificationActivity::class.java)
+                .putExtra(VerificationActivity.EXTRA_FINGERPRINT, request.info.fingerprint)
+            startActivityForResult(intent, VERIFICATION_REQUEST)
+        }
+        dialog.show()
         ThemeColors.apply(dialog)
     }
     override fun onFileReceiveProgress(file: ActiveTransferFile) {

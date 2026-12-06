@@ -4,18 +4,18 @@
 
 一个使用 Kotlin 编写的非官方 Android LocalSend 客户端。本项目与原版 LocalSend 项目没有隶属、赞助或官方授权关系，目标是与原版客户端互操作，并支持在局域网内安全地发送和接收文件。
 
-> 当前稳定版：`v1.0.0`
+> 当前稳定版：`v1.0.1`
 >
 > 基本功能已经可以使用，但跨 Android 版本、不同厂商后台策略和长时间传输仍需要更多实机验证。
 
-<a href="https://github.com/mouse233/localsend-kotlin/releases/latest"><img src="https://raw.githubusercontent.com/rubenpgrady/get-it-on-github/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>&nbsp;&nbsp;<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.mouse233.localsendkotlin%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmouse233%2Flocalsend-kotlin%22%2C%22author%22%3A%22mouse233%22%2C%22name%22%3A%22LocalSend%20Kotlin%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Atrue%2C%5C%22versionDetection%5C%22%3Atrue%7D%22%7D"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>
+<a href="https://github.com/mouse233/localsend-kotlin/releases/latest"><img src="https://raw.githubusercontent.com/rubenpgrady/get-it-on-github/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>&nbsp;&nbsp;<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.mouse233.localsendkotlin%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmouse233%2Flocalsend-kotlin%22%2C%22author%22%3A%22mouse233%22%2C%22name%22%3A%22LocalSend%20Kotlin%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Atrue%2C%5C%22versionDetection%5C%22%3Atrue%7D%22%7D"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>&nbsp;&nbsp;<a href="https://f-droid.org/packages/io.github.mouse233.localsendkotlin/"><img src="https://f-droid.org/badge/get-it-on.png" alt="通过 F-Droid 获取" height="60"></a>
 
 ## 已实现功能
 
 - 局域网设备发现
-  - LocalSend v2 多播 UDP 发现，多播失败时回退到 HTTPS 扫描；支持选择网络接口和 Android 5.0（API 21）兼容
+  - 使用 LocalSend v2 UDP 多播，支持选择网络接口。未发现设备时回退到 IPv4 扫描，并根据加密设置使用 HTTP 或 HTTPS。
 - 设备信息 API
-  - 支持只读的 LocalSend v2 `/info` 接口，返回设备身份信息和证书指纹
+  - 支持只读的 LocalSend v2 `/info` 接口，返回设备身份信息和指纹
 - 文件传输
   - 支持文件、文件夹、媒体、文本和剪贴板内容的发送与接收，包括多文件队列、进度、取消、可配置接收行为和历史记录
 - 安全传输
@@ -28,6 +28,8 @@
   - Android 7.0（API 24）及以上支持名为 LocalSend Kotlin 的系统快捷设置磁贴，可切换后台服务；后台服务运行或应用处于前台时，磁贴会亮起
 - Android 系统分享
   - 已注册为系统分享入口，支持分享单个文件、多个文件和文本内容
+- 应用内更新日志
+  - 可从设置查看更新日志，内容随应用语言显示为简体中文或英文。
 
 ## 未实现功能
 
@@ -38,26 +40,23 @@
 
 ## 技术栈
 
-- Android Gradle Plugin 9.3.2、Gradle 9.7.1，以及 AGP 内置 Kotlin（2.2.x）
-- Android SDK API 36；AndroidX Core KTX 1.17.0、RecyclerView 1.4.0
-- Android Views/XML 布局
-- Android Activity、RecyclerView、系统文件选择器
-- Gradle Kotlin DSL
-- OkHttp 5.4：HTTPS 请求和文件上传
-- NanoHTTPD：本地 HTTP/HTTPS 服务
-- Gson 2.14：LocalSend 协议 JSON 编解码
-- Bouncy Castle：TLS 证书和加密支持
-- UDP Multicast、IPv4 局域网扫描：设备发现
-- MediaStore：Android 10 及以上的公共下载目录存储
+- **构建**使用 Gradle 9.9.3（Kotlin DSL）和 Android Gradle Plugin 9.5.3（内置 Kotlin 2.2.10）。
+- **界面**使用 Android Activity、原生 View、XML 布局、AndroidX Core KTX 1.17.0 和 RecyclerView 1.4.0。应用内的 Markdown 更新日志由 Markwon 4.6.2 渲染。
+- **网络**使用 OkHttp 5.5.1 发起 HTTP/HTTPS 请求并流式上传，使用 NanoHTTPD 2.3.1 提供内嵌服务。
+- **协议与 TLS** 使用 Gson 2.14.0 编解码 JSON，使用 Bouncy Castle 1.70 生成设备证书。
+- **存储**使用 Android 存储访问框架选择文件和目录，在 Android 10 及以上通过 MediaStore 保存到公共下载目录。
+- **测试**使用 JUnit 4 运行本地单元测试，使用 AndroidX Test 和 Espresso 运行设备端测试。
+
+版本与配置见 [Gradle Wrapper](../gradle/wrapper/gradle-wrapper.properties)、[版本目录](../gradle/libs.versions.toml)和[应用构建脚本](../app/build.gradle.kts)。
 
 ## 兼容性
 
 | 项目 | 当前设置 |
 | --- | --- |
 | 最低 Android 版本 | Android 5.0（API 21） |
-| 编译 SDK | Android 16（API 36） |
-| Target SDK | Android 16（API 36） |
-| Java/Kotlin JVM | Java 8 语言级别；构建必须使用 JDK 17 |
+| 编译 SDK | Android 17（API 37.0） |
+| 目标 SDK | Android 16（API 36） |
+| JVM 目标 | Java 8 字节码 |
 | 默认端口 | TCP/UDP `53317` |
 | 协议 | LocalSend v2；对外声明的协议版本为 `2.0` |
 
@@ -70,8 +69,8 @@
 要求：
 
 - Android Studio（建议使用较新的稳定版本）
-- Android SDK Platform 36
-- JDK 17
+- Android SDK Platform 37.0（`platforms;android-37.0`）
+- JDK 17（与 CI 一致）
 
 在项目根目录执行：
 
@@ -85,9 +84,9 @@
 ./gradlew lintDebug test assembleDebug
 ```
 
-当前构建已无 lint 错误，剩余少量非阻塞警告主要来自旧版 Android 兼容、AndroidManifest 属性、Bouncy Castle 第三方依赖和根布局背景检查。
+在 Windows PowerShell 中，将 `./gradlew` 换成 `./gradlew.bat`。
 
-`Android CI` 会为 PR 运行 lint、单元测试和调试构建；需要在 Android 5.0 模拟器上验证时，可手动触发独立的 `API 21 Compatibility` workflow。
+向 `main` 推送或提交目标为 `main` 的 PR 时，`Android CI` 会运行 lint、单元测试和调试构建。手动触发 `API 21 Compatibility` 可在 Android 5.0 模拟器上运行设备端测试。
 
 生成的调试 APK 位于：
 
@@ -99,12 +98,12 @@ app/build/outputs/apk/debug/app-debug.apk
 
 ## 使用方法
 
-1. 在两台设备上安装并打开应用。
+1. 在一台设备上打开 LocalSend Kotlin，在另一台设备上打开兼容的 LocalSend 客户端。
 2. 确认两台设备连接到同一个 Wi-Fi/局域网，并允许应用访问网络。
-3. 点击“选择文件”，选择要发送的文件。
+3. 点击「+」，在「文件」中选择要加入发送队列的文件。
 4. 在“附近设备”中点击目标设备，或点击“手动发送”并输入目标 `IP:端口`。
-5. 接收端确认弹窗后，文件开始传输。
-6. 传输过程中可以点击“取消”。接收完成的文件会出现在“历史”页面中。
+5. 如果接收端弹出提示，在接收端确认传输。
+6. 在「查看传输」中查看进度或取消正在进行的传输。启用历史记录后，可在「历史」中查看已接收的文件。
 
 点击“查看传输”可打开传输中心。收发会话统一按发起时间排序，默认最新在前。可以在传输中心或设置中更改顺序。“清空历史”会移除传输中心里已成功、已失败和已取消的会话记录。
 
@@ -112,8 +111,9 @@ app/build/outputs/apk/debug/app-debug.apk
 
 ## 文件保存和权限
 
-- Android 10（API 29）及以上：默认通过 MediaStore 保存到公共下载目录，不需要申请传统存储权限；用户可选择其他接收目录。
-- Android 5.0 至 Android 9（API 21–28）：默认保存到公共 `Download/LocalSend Kotlin` 目录，需要申请 `WRITE_EXTERNAL_STORAGE` 权限。
+- Android 10（API 29）及以上默认通过 MediaStore 保存到 `Download/LocalSend Kotlin`，无需申请旧版存储权限。
+- Android 5.0 至 Android 9（API 21–28）需授予 `WRITE_EXTERNAL_STORAGE` 权限，才能保存到默认的公共 `Download/LocalSend Kotlin` 目录。
+- 可以在设置中通过系统目录选择器更改接收目录。
 
 ## 协议与安全说明
 
@@ -121,12 +121,10 @@ app/build/outputs/apk/debug/app-debug.apk
 
 `GET /api/localsend/v2/info` 返回 `alias`、协议 `version`、可选的 `deviceModel` 和 `deviceType`、`fingerprint` 以及 `download`（目前为 `false`，因为尚未实现浏览器下载 API）。此只读查询无需接收 PIN，也不会注册调用方。接口使用设置中的 HTTP/HTTPS 端口；HTTPS 仍要求调用方提供客户端证书。HTTPS 模式的指纹为服务端证书的 SHA-256 哈希，HTTP 模式则使用已保存的随机设备标识。校验可信 HTTPS 设备时，客户端应将实际 TLS 证书指纹与已保存的指纹进行比较。
 
-下方 v2.2 规范作为实现参考。客户端已实现 v2 的主要发现和上传流程，尚未验证所有协议要求的完整符合性。浏览器下载 API 尚未实现，对外声明为 `download: false`。应用版本（`1.0.0`）与对外声明的协议版本（`2.0`）是两个独立的值。
+下方 v2.2 规范作为实现参考。客户端已实现 v2 的主要发现和上传流程，尚未验证所有协议要求的完整符合性。浏览器下载 API 尚未实现，对外声明为 `download: false`。应用版本（`1.0.1`）与对外声明的协议版本（`2.0`）是两个独立的值。
 
-协议参考文件：
-
-- [LocalSend-Protocol-v2.2.md](LocalSend-Protocol-v2.2.md)
-- [LocalSend-Kotlin-PROJECT.md](LocalSend-Kotlin-PROJECT.md)
+- [LocalSend v2.2 协议参考](LocalSend-Protocol-v2.2.md)
+- [项目早期设计说明](LocalSend-Kotlin-PROJECT.md)
 
 ## 许可证
 
@@ -144,6 +142,10 @@ LocalSend Kotlin 使用 [Apache License 2.0](../LICENSE) 发布。第三方依�
 
 欢迎在实际设备上测试并反馈问题。请提供 Android 版本、设备型号、双方客户端版本和复现步骤。
 
-## Contributors
+## Contributors 鸣谢列表
 
-- [@FXDaily](https://github.com/FXDaily) — TLS 证书指纹处理以及 Android 5.1 文件接收修复。
+- [@FXDaily](https://github.com/FXDaily) 将对端证书指纹的读取移到 TLS 握手完成后，修复了 Android 5.1 上的文件接收问题。 [PR #1](https://github.com/mouse233/localsend-kotlin/pull/1)
+- [@jpantonow](https://github.com/jpantonow) 更新了 TLS 私钥和证书链在 PKCS#12 密钥库中的保存方式。 [PR #58](https://github.com/mouse233/localsend-kotlin/pull/58)
+- [@mmmoutong](https://github.com/mmmoutong) 修复了在自定义接收目录中取消传输时的崩溃，并为收到的 LocalSend 请求和组播公告增加了字段校验。 [PR #60](https://github.com/mouse233/localsend-kotlin/pull/60)
+
+感谢 [LocalSend 原项目](https://github.com/localsend/localsend) 提供协议和设备验证图标。更多贡献记录见 [GitHub 贡献者列表](https://github.com/mouse233/localsend-kotlin/graphs/contributors)。

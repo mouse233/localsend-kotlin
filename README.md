@@ -4,18 +4,20 @@
 
 An unofficial, lightweight native Android LocalSend client written in Kotlin. This project is not affiliated with or endorsed by the official LocalSend project. It aims to interoperate with the official LocalSend clients and provide secure file transfer on local networks, including older Android devices.
 
-> Current stable version: `v1.0.0`
+> Current stable version: `v1.0.1`
 >
 > The core workflow is usable, but compatibility across Android versions, vendor-specific background policies, and long-running transfers still needs more real-device validation.
 
 <a href="https://github.com/mouse233/localsend-kotlin/releases/latest"><img src="https://raw.githubusercontent.com/rubenpgrady/get-it-on-github/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>&nbsp;&nbsp;<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22io.github.mouse233.localsendkotlin%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fmouse233%2Flocalsend-kotlin%22%2C%22author%22%3A%22mouse233%22%2C%22name%22%3A%22LocalSend%20Kotlin%22%2C%22preferredApkIndex%22%3A0%2C%22additionalSettings%22%3A%22%7B%5C%22includePrereleases%5C%22%3Atrue%2C%5C%22versionDetection%5C%22%3Atrue%7D%22%7D"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>&nbsp;&nbsp;<a href="https://f-droid.org/packages/io.github.mouse233.localsendkotlin/"><img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="60"></a>
 
+<img src="docs/images/app-overview.jpg" alt="LocalSend Kotlin home screen, Transfer center, and Settings" width="600">
+
 ## Implemented
 
 - LAN device discovery
-  - LocalSend v2 UDP multicast with an HTTPS scanning fallback, selectable network interfaces, and Android 5.0 (API 21) compatibility
+  - LocalSend v2 UDP multicast with selectable network interfaces and an IPv4 scan fallback that uses HTTP or HTTPS according to the encryption setting
 - Device information API
-  - Read-only LocalSend v2 `/info` endpoint with the device identity and certificate fingerprint
+  - Read-only LocalSend v2 `/info` endpoint with the device identity and fingerprint
 - File transfer
   - Send and receive files, folders, media, text, and clipboard content with multi-file queues, progress, cancellation, configurable receive behavior, and history
 - Secure transfer
@@ -28,6 +30,8 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
   - Android Quick Settings tile named LocalSend Kotlin that toggles the background service on Android 7.0 (API 24) and later; it is active while the service or the app is in the foreground
 - Android sharing
   - Registered as an Android system share target for single files, multiple files, and text content
+- In-app changelog
+  - Open the bundled changelog from Settings. It follows the app's English or Simplified Chinese language setting.
 
 ## Not implemented yet
 
@@ -38,17 +42,14 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
 
 ## Technology stack
 
-- Android Gradle Plugin 9.5.3, Gradle 9.9.3, and AGP built-in Kotlin (2.2.x)
-- Android SDK API 37.0; AndroidX Core KTX 1.17.0 and RecyclerView 1.4.0
-- Classic Android Views/XML layouts
-- Activity, RecyclerView, and the system file picker
-- Gradle Kotlin DSL
-- OkHttp 5.5.1: HTTPS requests and streaming uploads
-- NanoHTTPD: embedded HTTP/HTTPS server
-- Gson 2.14: LocalSend JSON encoding and decoding
-- Bouncy Castle: TLS certificates and cryptography
-- UDP multicast and IPv4 LAN scanning: device discovery
-- MediaStore: public Downloads storage on Android 10 and later
+- **Build** uses Gradle 9.9.3 with the Kotlin DSL and Android Gradle Plugin 9.5.3 with built-in Kotlin 2.2.10.
+- **UI** uses Android Activities and Views with XML layouts, AndroidX Core KTX 1.17.0, and RecyclerView 1.4.0. Markwon 4.6.2 renders the in-app Markdown changelog.
+- **Networking** uses OkHttp 5.5.1 for HTTP/HTTPS requests and streaming uploads, and NanoHTTPD 2.3.1 for the embedded server.
+- **Protocol and TLS** use Gson 2.14.0 for JSON and Bouncy Castle 1.70 for device certificates.
+- **Storage** uses Android's Storage Access Framework for selecting files and directories, and MediaStore for saving to public Downloads on Android 10 and later.
+- **Tests** use JUnit 4 for local unit tests and AndroidX Test with Espresso for instrumentation tests.
+
+See the [Gradle Wrapper](gradle/wrapper/gradle-wrapper.properties), [version catalog](gradle/libs.versions.toml), and [app build configuration](app/build.gradle.kts).
 
 ## Compatibility
 
@@ -57,7 +58,7 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
 | Minimum Android version | Android 5.0 (API 21) |
 | Compile SDK | Android 17 (API 37.0) |
 | Target SDK | Android 16 (API 36) |
-| Java/Kotlin JVM | Java 8 language level; JDK 17 required for builds |
+| JVM target | Java 8 bytecode |
 | Default port | TCP/UDP `53317` |
 | Protocol | LocalSend v2; advertised protocol version `2.0` |
 
@@ -70,8 +71,8 @@ Both devices must be on the same local network. Guest networks, AP/client isolat
 Requirements:
 
 - Android Studio (a recent stable release is recommended)
-- Android SDK Platform 37.0
-- JDK 17
+- Android SDK Platform 37.0 (`platforms;android-37.0`)
+- JDK 17, as used by CI
 
 From the project root:
 
@@ -85,9 +86,9 @@ Before submitting changes, run the validation suite:
 ./gradlew lintDebug test assembleDebug
 ```
 
-The build currently completes without lint errors. A small number of non-blocking warnings remain for legacy Android compatibility, AndroidManifest attributes, the Bouncy Castle dependency, and a root-layout overdraw check.
+On Windows PowerShell, use `./gradlew.bat` in place of `./gradlew`.
 
-`Android CI` runs lint, unit tests, and a debug build for pull requests. The separate `API 21 Compatibility` workflow is manually triggered when an Android 5.0 emulator verification is needed.
+`Android CI` runs lint, unit tests, and a debug build for pushes to `main` and pull requests targeting it. The `API 21 Compatibility` workflow runs instrumentation tests on an Android 5.0 emulator when triggered manually.
 
 The debug APK is generated at:
 
@@ -99,12 +100,12 @@ The project can also be opened in Android Studio and run with the `app` configur
 
 ## Usage
 
-1. Install and open the app on both devices.
+1. Open LocalSend Kotlin on one device and a compatible LocalSend client on the other.
 2. Connect both devices to the same Wi-Fi/LAN and allow network access.
-3. Tap **Select file** and choose a file.
+3. Tap **+** and choose **File** to add files to the send queue.
 4. Tap the target device under **Nearby devices**, or tap **Manual send** and enter the target `IP:port`.
-5. Accept the confirmation dialog on the receiving device.
-6. Monitor the progress and tap **Cancel** if needed. Completed received files appear in **History**.
+5. Accept the transfer on the receiving device if prompted.
+6. Open **View transfers** to monitor progress or cancel an active transfer. Received files appear in **History** when history is enabled.
 
 **View transfers** opens the Transfer center. Send and receive sessions are sorted by when they started, with the newest first by default. You can change the order in the Transfer center or Settings. **Clear history** removes finished sessions from the Transfer center, including successful, failed, and cancelled sessions.
 
@@ -112,21 +113,20 @@ The **Refresh** button clears the current device list and sends another device m
 
 ## File storage and permissions
 
-- Android 10 (API 29) and later: MediaStore saves files to the public Downloads directory by default without the legacy storage permission; users can choose another receive directory.
-- Android 5.0 through Android 9 (API 21–28): files are written to `Download/LocalSend Kotlin` by default and `WRITE_EXTERNAL_STORAGE` is required.
+- Android 10 (API 29) and later uses MediaStore to save received files to `Download/LocalSend Kotlin` without requesting legacy storage permission.
+- Android 5.0 through Android 9 (API 21–28) requires `WRITE_EXTERNAL_STORAGE` to write to the default public `Download/LocalSend Kotlin` folder.
+- You can choose a different receive folder in Settings using the system picker.
 
 ## Protocol and security
 
-The implementation covers LocalSend v2 device information, device registration, prepare-upload, upload, receive, and cancellation endpoints. HTTPS uses a locally generated device certificate and pins the peer certificate fingerprint for outbound device communication; the server also validates the client fingerprint at the LocalSend layer. It does not depend on a public CA and is intended for local-network use, not as a public HTTPS service.
+The implementation covers LocalSend v2 device information, device registration, prepare-upload, upload, and cancellation endpoints. HTTPS uses a locally generated device certificate and pins the peer certificate fingerprint for outbound device communication; the server also validates the client fingerprint at the LocalSend layer. It does not depend on a public CA and is intended for local-network use, not as a public HTTPS service.
 
 `GET /api/localsend/v2/info` returns `alias`, protocol `version`, optional `deviceModel` and `deviceType`, `fingerprint`, and `download` (`false`, because the browser download API is not implemented). This read-only query requires no receive PIN and does not register the caller. It uses the configured HTTP/HTTPS port; HTTPS retains the server's client-certificate requirement. The fingerprint is the SHA-256 hash of the server certificate in HTTPS mode, or the saved random device identity in HTTP mode. Clients verifying a trusted HTTPS device should compare the actual TLS certificate fingerprint with their saved value.
 
-The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows. Complete conformance to all protocol requirements has yet to be verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`1.0.0`) and the advertised protocol version (`2.0`) are separate values.
+The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows. Complete conformance to all protocol requirements has yet to be verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`1.0.1`) and the advertised protocol version (`2.0`) are separate values.
 
-Protocol references:
-
-- [LocalSend-Kotlin-PROJECT.md](docs/LocalSend-Kotlin-PROJECT.md)
-- [LocalSend-Protocol-v2.2.md](docs/LocalSend-Protocol-v2.2.md)
+- [LocalSend v2.2 protocol reference](docs/LocalSend-Protocol-v2.2.md)
+- [Original project design notes](docs/LocalSend-Kotlin-PROJECT.md)
 
 ## License
 
@@ -146,4 +146,8 @@ When reporting an issue, include the Android version, device model, both client 
 
 ## Contributors
 
-- [@FXDaily](https://github.com/FXDaily) — TLS certificate fingerprint handling and Android 5.1 file-receiving fix.
+- [@FXDaily](https://github.com/FXDaily) fixed file receiving on Android 5.1 by reading the peer's TLS certificate fingerprint after the handshake. [PR #1](https://github.com/mouse233/localsend-kotlin/pull/1)
+- [@jpantonow](https://github.com/jpantonow) updated how TLS private keys and certificate chains are stored in the PKCS#12 keystore. [PR #58](https://github.com/mouse233/localsend-kotlin/pull/58)
+- [@mmmoutong](https://github.com/mmmoutong) fixed cancellation in custom receive folders and added validation for incoming LocalSend requests and multicast announcements. [PR #60](https://github.com/mouse233/localsend-kotlin/pull/60)
+
+Thanks to the original [LocalSend project](https://github.com/localsend/localsend) for the protocol and device verification icons. See the [full GitHub contributor list](https://github.com/mouse233/localsend-kotlin/graphs/contributors).
