@@ -38,7 +38,6 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -56,13 +55,12 @@ class DiscoveryManager(
     private val identity = LocalIdentity(appContext)
     private val settings = AppSettings(appContext)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val devices = ConcurrentHashMap<String, RemoteDevice>()
-    /**
-     * Fingerprints proven by a TLS handshake (our pinned register request, or a peer's
-     * client certificate on our HTTPS server). Kept across [refresh] so that clearing the
-     * list does not reopen a window for HTTP impersonation. Keys are normalized.
-     */
-    private val verifiedHttpsFingerprints = ConcurrentHashMap<String, Boolean>()
+    private val devices = DiscoveredDevices(
+        httpsFavoriteFingerprints = {
+            settings.favoriteDevices().filter { it.protocol == "https" }.map { it.fingerprint }
+        },
+        onChanged = { snapshot -> mainHandler.post { listener.onDevicesChanged(snapshot) } }
+    )
     private val running = AtomicBoolean(false)
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -110,7 +108,6 @@ class DiscoveryManager(
     /** Clear the current peer snapshot before asking the network for fresh announcements. */
     fun refresh() {
         devices.clear()
-        publishDevices()
         announce()
     }
 
@@ -149,7 +146,9 @@ class DiscoveryManager(
             val transferManager = IncomingTransferManager(
                 appContext,
                 onTransferRequested = { request, decide ->
-                    mainHandler.post { listener.onIncomingTransferRequest(request, decide) }
+                    mainHandler.post {
+                        if (scope.isOpen) listener.onIncomingTransferRequest(request, decide)
+                    }
                 },
                 onSessionPrepared = { sessionId, request ->
                     mainHandler.post { listener.onIncomingSessionPrepared(sessionId, request) }
@@ -194,7 +193,7 @@ class DiscoveryManager(
                         { device, remoteAddress ->
                             // With encryption on, LocalSendServer has already matched the
                             // fingerprint to the peer's TLS client certificate.
-                            if (serverEncryptionEnabled) markVerifiedHttps(device.fingerprint)
+                            if (serverEncryptionEnabled) devices.markVerifiedHttps(device.fingerprint)
                             registerDevice(device, remoteAddress)
                         },
                         transferManager,
@@ -299,15 +298,17 @@ class DiscoveryManager(
     }
 
     private fun processAnnouncement(device: DeviceInfo, address: String) {
-        if (!isCompatible(device) || device.fingerprint == identity.deviceInfo().fingerprint) return
-        registerDevice(device, address)
+        if (!registerDevice(device, address)) return
         if (device.announce == true && !sendRegisterRequest(device, address)) {
             sendAnnouncement(announce = false)
         }
     }
 
     private fun sendRegisterRequest(device: DeviceInfo, address: String): Boolean {
-        return postRegistration(address, device.port, device.protocol, device.fingerprint) != null
+        val result = postRegistration(address, device.port, device.protocol, device.fingerprint) ?: return false
+        // The verified address can replace any HTTP entry removed during registration.
+        if (result.peerFingerprint != null) registerDevice(device, address)
+        return true
     }
 
     private fun postRegistration(address: String, port: Int, protocol: String, expectedFingerprint: String? = null): RegistrationResult? {
@@ -324,7 +325,7 @@ class DiscoveryManager(
                     response.handshake?.peerCertificates?.firstOrNull()?.let(TlsIdentity::certificateFingerprint)
                 } else null
                 if (expectedFingerprint != null && !expectedFingerprint.equals(peerFingerprint, ignoreCase = true)) return null
-                peerFingerprint?.let(::markVerifiedHttps)
+                peerFingerprint?.let(devices::markVerifiedHttps)
                 RegistrationResult(gson.fromJson(response.body?.charStream(), RegisterResponse::class.java), peerFingerprint)
             }
         } catch (exception: Exception) {
@@ -391,7 +392,7 @@ class DiscoveryManager(
                     Thread.currentThread().interrupt()
                     return@execute
                 }
-                if (!running.get() || devices.isNotEmpty()) return@execute
+                if (!running.get() || !devices.isEmpty()) return@execute
                 Log.d(TAG, "Retrying LocalSend multicast announcement")
                 sendAnnouncement(announce = true)
             }
@@ -473,52 +474,30 @@ class DiscoveryManager(
         }
     }
 
-    private fun registerDevice(device: DeviceInfo, address: String) {
-        if (!isCompatible(device) || device.fingerprint == identity.deviceInfo().fingerprint) return
-        if (ProtocolDowngradeGuard.isDowngrade(device.protocol, device.fingerprint, knownHttpsFingerprints())) {
-            Log.w(TAG, "Ignoring plain-HTTP announcement from $address that claims a known HTTPS identity")
-            return
-        }
-        val key = device.fingerprint.ifBlank { "$address:${device.port}" }
-        devices[key] = RemoteDevice(
-            alias = device.alias,
-            deviceModel = device.deviceModel,
-            deviceType = device.deviceType,
-            fingerprint = device.fingerprint,
-            address = address,
-            port = device.port,
-            protocol = device.protocol,
-            downloadEnabled = device.download
+    private fun registerDevice(device: DeviceInfo, address: String): Boolean {
+        if (!isCompatible(device) || device.fingerprint == identity.deviceInfo().fingerprint) return false
+        val accepted = devices.register(
+            RemoteDevice(
+                alias = device.alias,
+                deviceModel = device.deviceModel,
+                deviceType = device.deviceType,
+                fingerprint = device.fingerprint,
+                address = address,
+                port = device.port,
+                protocol = device.protocol,
+                downloadEnabled = device.download
+            )
         )
-        publishDevices()
+        if (!accepted) Log.w(TAG, "Ignoring plain-HTTP announcement from $address that claims a known HTTPS identity")
+        return accepted
     }
 
-    private fun markVerifiedHttps(fingerprint: String) {
-        if (fingerprint.isNotBlank()) verifiedHttpsFingerprints[ProtocolDowngradeGuard.normalize(fingerprint)] = true
-    }
-
-    /**
-     * HTTPS identities proven by a TLS handshake in this discovery run, plus favorites saved
-     * as HTTPS. Listed entries are deliberately not included: an HTTPS entry may come from an
-     * unauthenticated multicast announcement, and trusting it would let anyone lock a genuine
-     * HTTP device out of the list by announcing its fingerprint as HTTPS first.
-     */
-    private fun knownHttpsFingerprints(): Set<String> {
-        // Read keys through Map: ConcurrentHashMap.keySet() returns KeySetView (API 24+).
-        val known = HashSet<String>((verifiedHttpsFingerprints as Map<String, Boolean>).keys)
-        settings.favoriteDevices().filter { it.protocol == "https" }.mapTo(known) { it.fingerprint }
-        return known
-    }
+    internal fun isDowngrade(device: RemoteDevice): Boolean = devices.isDowngrade(device)
 
     private fun isCompatible(device: DeviceInfo): Boolean =
         device.version.substringBefore('.') == LocalSendProtocol.VERSION.substringBefore('.') &&
             device.port in 1..65535 &&
             device.protocol in SUPPORTED_PROTOCOLS
-
-    private fun publishDevices() {
-        val discovered = devices.values.sortedBy { it.alias.lowercase() }
-        mainHandler.post { listener.onDevicesChanged(discovered) }
-    }
 
     private fun reportError(message: String) {
         mainHandler.post { listener.onDiscoveryError(message) }

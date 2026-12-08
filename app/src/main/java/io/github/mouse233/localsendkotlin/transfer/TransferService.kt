@@ -110,7 +110,9 @@ class TransferService : Service(), DiscoveryListener {
         createNotificationChannels()
         startForeground(NOTIFICATION_ID, baseNotification())
         settings = AppSettings(this)
-        uploadClient = UploadClient(this, LocalIdentity(this))
+        uploadClient = UploadClient(this, LocalIdentity(this)) { device ->
+            discoveryManager?.isDowngrade(device) == true
+        }
         receiveHistory = ReceiveHistoryStore(this)
         restartNetwork()
     }

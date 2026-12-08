@@ -6,9 +6,15 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -17,30 +23,35 @@ import org.junit.Test
 class IncomingTransferManagerTest {
     private data class CancelEvent(val sessionId: String, val fileId: String, val sessionComplete: Boolean)
 
-    private class FakeSink : IncomingFileSink {
+    private class FakeSink(private val publish: () -> Unit) : IncomingFileSink {
         val output = ByteArrayOutputStream()
         @Volatile var discarded = false
         override fun openOutput(): OutputStream = output
         override fun discard() {
             discarded = true
         }
-        override fun complete(): ReceivedFile = throw AssertionError("No upload completes in these tests")
+        override val file: ReceivedFile
+            get() = throw AssertionError("A cancelled test upload must not report a received file")
+
+        override fun complete() = publish()
     }
 
     private val now = AtomicLong(1_000L)
     private val cancelEvents = CopyOnWriteArrayList<CancelEvent>()
     private val createdSinks = CopyOnWriteArrayList<FakeSink>()
     private lateinit var manager: IncomingTransferManager
+    private var publishFile: () -> Unit = { error("No upload publishes a file in this test") }
+    private var requestDecision: (IncomingTransferManager.PrepareUploadRequest, (IncomingReceiveOptions?) -> Unit) -> Unit =
+        { request, decide -> decide(optionsFor(request)) }
+    private val preparedSessions = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
         manager = IncomingTransferManager(
-            sinks = IncomingFileSinkFactory { _, _, _ -> FakeSink().also { createdSinks += it } },
+            sinks = IncomingFileSinkFactory { _, _, _ -> FakeSink(publishFile).also { createdSinks += it } },
             verifyChecksums = { false },
-            onTransferRequested = { request, decide ->
-                decide(IncomingReceiveOptions(request.files.keys, emptyMap(), null, false))
-            },
-            onSessionPrepared = { _, _ -> },
+            onTransferRequested = { request, decide -> requestDecision(request, decide) },
+            onSessionPrepared = { id, _ -> preparedSessions += id },
             onTransferCancelRequested = { _, _, _ -> },
             onFileProgress = { _, _, _, _, _ -> },
             onFileReceiveCancelled = { sessionId, fileId, _, sessionComplete ->
@@ -151,13 +162,107 @@ class IncomingTransferManagerTest {
         assertEquals(IncomingTransferManager.WriteResult.REJECTED, writePartial(prepared, "a"))
     }
 
-    private fun prepare(vararg fileIds: String): IncomingTransferManager.PrepareUploadResponse {
+    @Test
+    fun cancellingDuringPublicationDiscardsTheFileAfterPublicationReturns() {
+        val publishing = CountDownLatch(1)
+        val finishPublishing = CountDownLatch(1)
+        publishFile = {
+            publishing.countDown()
+            check(finishPublishing.await(5, TimeUnit.SECONDS))
+        }
+        val prepared = prepare("a")
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val write = worker.submit<IncomingTransferManager.WriteResult> {
+                manager.write(
+                    prepared.sessionId, "a", prepared.files.getValue("a"),
+                    ByteArrayInputStream(ByteArray(FILE_SIZE.toInt())), FILE_SIZE, isChunked = false
+                )
+            }
+
+            assertTrue(publishing.await(5, TimeUnit.SECONDS))
+            assertTrue(manager.cancelFile(prepared.sessionId, "a"))
+            assertFalse(createdSinks.single().discarded)
+            finishPublishing.countDown()
+
+            assertEquals(IncomingTransferManager.WriteResult.CANCELLED, write.get(5, TimeUnit.SECONDS))
+            assertTrue(createdSinks.single().discarded)
+            assertEquals(listOf(CancelEvent(prepared.sessionId, "a", true)), cancelEvents)
+        } finally {
+            finishPublishing.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun closingWakesPendingPrepareAndIgnoresLateAcceptance() {
+        val decisions = LinkedBlockingQueue<(IncomingReceiveOptions?) -> Unit>()
+        requestDecision = { _, decide -> decisions.add(decide) }
+        val request = request("a")
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val prepare = worker.submit<IncomingTransferManager.PrepareUploadResponse?> {
+                manager.prepare(request, "192.0.2.10")
+            }
+            val decide = requireNotNull(decisions.poll(5, TimeUnit.SECONDS))
+
+            manager.close()
+            assertNull(prepare.get(5, TimeUnit.SECONDS))
+            decide(optionsFor(request))
+
+            assertNull(manager.prepare(request, "192.0.2.10"))
+            assertTrue(decisions.isEmpty())
+            assertTrue(preparedSessions.isEmpty())
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun closingAfterAcceptancePreventsSessionRegistration() {
+        val selectingFiles = CountDownLatch(1)
+        val finishSelection = CountDownLatch(1)
+        requestDecision = { request, decide ->
+            val selectedIds = object : Set<String> by request.files.keys {
+                override fun contains(element: String): Boolean {
+                    selectingFiles.countDown()
+                    check(finishSelection.await(5, TimeUnit.SECONDS))
+                    return element in request.files
+                }
+            }
+            decide(optionsFor(request).copy(selectedFileIds = selectedIds))
+        }
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val result = worker.submit<IncomingTransferManager.PrepareUploadResponse?> {
+                manager.prepare(request("a"), "192.0.2.10")
+            }
+            assertTrue(selectingFiles.await(5, TimeUnit.SECONDS))
+
+            manager.close()
+            finishSelection.countDown()
+
+            assertNull(result.get(5, TimeUnit.SECONDS))
+            assertTrue(preparedSessions.isEmpty())
+        } finally {
+            finishSelection.countDown()
+            worker.shutdownNow()
+        }
+    }
+
+    private fun prepare(vararg fileIds: String): IncomingTransferManager.PrepareUploadResponse =
+        requireNotNull(manager.prepare(request(*fileIds), "192.0.2.10"))
+
+    private fun request(vararg fileIds: String): IncomingTransferManager.PrepareUploadRequest {
         val files = fileIds.associateWith {
             IncomingTransferManager.IncomingFile(it, "$it.bin", FILE_SIZE, "application/octet-stream", null)
         }
         val sender = DeviceInfo("Sender", "2.1", null, null, "SENDER-FINGERPRINT", 53317, "https")
-        return requireNotNull(manager.prepare(IncomingTransferManager.PrepareUploadRequest(sender, files), "192.0.2.10"))
+        return IncomingTransferManager.PrepareUploadRequest(sender, files)
     }
+
+    private fun optionsFor(request: IncomingTransferManager.PrepareUploadRequest) =
+        IncomingReceiveOptions(request.files.keys, emptyMap(), null, false)
 
     /** An upload whose body ends before the declared size, as when the sender aborts it. */
     private fun writePartial(prepared: IncomingTransferManager.PrepareUploadResponse, fileId: String) =

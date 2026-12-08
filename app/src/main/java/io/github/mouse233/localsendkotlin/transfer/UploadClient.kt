@@ -35,7 +35,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
 
-class UploadClient(context: Context, private val identity: LocalIdentity) {
+class UploadClient(
+    context: Context,
+    private val identity: LocalIdentity,
+    private val isProtocolDowngrade: (RemoteDevice) -> Boolean = { false }
+) {
     private val appContext = context.applicationContext
     private fun text(@StringRes resource: Int, vararg arguments: Any): String = AppLocale.text(appContext, resource, *arguments)
     private val resolver: ContentResolver = appContext.contentResolver
@@ -320,6 +324,8 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
         }
 
         fun <T> execute(request: Request, readTimeoutSeconds: Long? = null, read: (Response) -> T): T {
+            // The displayed or queued device may predate a successful HTTPS verification.
+            check(!isProtocolDowngrade(device)) { text(R.string.upload_requires_https) }
             val baseClient = client(device)
             val requestClient = readTimeoutSeconds?.let {
                 baseClient.newBuilder().readTimeout(it, TimeUnit.SECONDS).build()

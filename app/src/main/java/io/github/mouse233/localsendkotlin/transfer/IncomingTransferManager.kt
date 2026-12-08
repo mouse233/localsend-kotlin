@@ -10,21 +10,19 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /** Where one incoming file is written. Lets the session logic run in JVM tests without Android storage. */
 internal interface IncomingFileSink {
     fun openOutput(): OutputStream
     /** Best-effort removal of partial output; must not throw. */
     fun discard()
-    /** Publishes the finished file and returns it. */
-    fun complete(): ReceivedFile
+    val file: ReceivedFile
+    /** Publishes the finished file. */
+    fun complete()
 }
 
 internal fun interface IncomingFileSinkFactory {
@@ -62,12 +60,16 @@ class IncomingTransferManager internal constructor(
         onFileReceived
     )
 
-    private val sessions = ConcurrentHashMap<String, Session>()
+    // Serializes lifecycle changes and callback order. Storage and network I/O run outside it.
+    private val stateLock = Any()
+    private var closed = false
+    private val pendingDecisions = HashSet<PendingDecision>()
+    private val sessions = LinkedHashMap<String, Session>()
     /**
      * Sessions the peer cancelled, with the time of cancellation, so an upload that arrives
      * afterwards gets "cancelled" rather than "rejected". Pruned by the idle sweep.
      */
-    private val cancelledSessions = ConcurrentHashMap<String, Long>()
+    private val cancelledSessions = HashMap<String, Long>()
 
     /**
      * Accepted sessions whose sender never finishes (it timed out, disconnected, or only
@@ -80,17 +82,25 @@ class IncomingTransferManager internal constructor(
     }
 
     fun prepare(request: PrepareUploadRequest, remoteAddress: String): PrepareUploadResponse? {
-        val decisionLatch = CountDownLatch(1)
-        val decisionReceived = AtomicBoolean(false)
-        val optionsReference = AtomicReference<IncomingReceiveOptions?>(null)
-        onTransferRequested(request) { options ->
-            if (decisionReceived.compareAndSet(false, true)) {
-                optionsReference.set(options)
-                decisionLatch.countDown()
+        val decision = PendingDecision()
+        val options = try {
+            synchronized(stateLock) {
+                if (closed) return null
+                pendingDecisions.add(decision)
+                onTransferRequested(request) { options ->
+                    synchronized(stateLock) {
+                        if (decision in pendingDecisions && decision.ready.count != 0L) {
+                            decision.options = options
+                            decision.ready.countDown()
+                        }
+                    }
+                }
             }
+            if (!decision.ready.await(DECISION_TIMEOUT_SECONDS, TimeUnit.SECONDS)) return null
+            decision.options ?: return null
+        } finally {
+            synchronized(stateLock) { pendingDecisions.remove(decision) }
         }
-        if (!decisionLatch.await(DECISION_TIMEOUT_SECONDS, TimeUnit.SECONDS)) return null
-        val options = optionsReference.get() ?: return null
         val selectedFiles = options.selectedFiles(request)
         if (selectedFiles.isEmpty()) return null
 
@@ -98,7 +108,7 @@ class IncomingTransferManager internal constructor(
         // is carried in the optional preview field. They are acknowledged at
         // prepare time and must never create a .txt destination file.
         if (request.messageText() != null) {
-            return PrepareUploadResponse("", emptyMap())
+            return synchronized(stateLock) { if (closed) null else PrepareUploadResponse("", emptyMap()) }
         }
 
         val sessionId = UUID.randomUUID().toString()
@@ -108,17 +118,16 @@ class IncomingTransferManager internal constructor(
         // Destinations are created on the first upload request for each file, not here:
         // a sender that never uploads must not leave empty files in the user's folders.
         val targets = effectiveFiles.mapValues { (_, file) -> Target(UUID.randomUUID().toString(), file) }
-        sessions[sessionId] = Session(
-            targets,
-            request.info,
-            remoteAddress,
-            options.receiveDirectoryUri,
-            options.saveMediaToGallery,
-            lastActivityMillis = clock()
-        )
-        activeSessionId = sessionId
-        onSessionPrepared(sessionId, request.copy(files = effectiveFiles))
-        return PrepareUploadResponse(sessionId, targets.mapValues { it.value.token })
+        val response = PrepareUploadResponse(sessionId, targets.mapValues { it.value.token })
+        synchronized(stateLock) {
+            if (closed) return null
+            sessions[sessionId] = Session(
+                targets, request.info, remoteAddress, options.receiveDirectoryUri,
+                options.saveMediaToGallery, lastActivityMillis = clock()
+            )
+            onSessionPrepared(sessionId, request.copy(files = effectiveFiles))
+        }
+        return response
     }
 
     fun write(
@@ -129,19 +138,25 @@ class IncomingTransferManager internal constructor(
         contentLength: Long?,
         isChunked: Boolean
     ): WriteResult {
-        val session = sessions[sessionId]
-        val target = session?.files?.get(fileId)
-            ?: return if (cancelledSessions.remove(sessionId) != null) WriteResult.CANCELLED else WriteResult.REJECTED
-        if (target.token != token || contentLength != null && contentLength != target.file.size) return WriteResult.REJECTED
-        if (target.completed || target.cancelled) return WriteResult.REJECTED
-        // Two requests for the same file would truncate and interleave one destination.
-        if (!target.writing.compareAndSet(false, true)) return WriteResult.REJECTED
-        try {
+        val (session, target) = synchronized(stateLock) {
+            val session = sessions[sessionId]
+                ?: return if (cancelledSessions.remove(sessionId) != null) WriteResult.CANCELLED else WriteResult.REJECTED
+            val target = session.files[fileId] ?: return WriteResult.REJECTED
+            if (target.token != token || contentLength != null && contentLength != target.file.size) return WriteResult.REJECTED
+            if (target.state != TargetState.WAITING) return WriteResult.REJECTED
+            target.state = TargetState.WRITING
             session.lastActivityMillis = clock()
+            session to target
+        }
+        try {
             return writeTarget(sessionId, fileId, session, target, input, isChunked)
         } finally {
-            session.lastActivityMillis = clock()
-            target.writing.set(false)
+            synchronized(stateLock) {
+                session.lastActivityMillis = clock()
+                if (target.state == TargetState.WRITING) {
+                    target.state = TargetState.WAITING // The sender may retry a rejected upload.
+                }
+            }
         }
     }
 
@@ -153,125 +168,133 @@ class IncomingTransferManager internal constructor(
         input: InputStream,
         isChunked: Boolean
     ): WriteResult {
-        if (!isSessionActive(sessionId, fileId, target)) return discardAsCancelled(sessionId, target)
+        if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
         val sink = try {
             sinks.create(target.file, session.receiveDirectoryUri, session.saveMediaToGallery)
         } catch (exception: Exception) {
             Log.w(TAG, "Unable to create destination for ${target.file.fileName}", exception)
-            return discardAsCancelled(sessionId, target)
+            return discardAsCancelled(sessionId, session, target)
         }
-        target.sink = sink
-        val digest = MessageDigest.getInstance("SHA-256")
-        val source = if (isChunked) ChunkedInputStream(input) else input
+        var retained = false
         try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val source = if (isChunked) ChunkedInputStream(input) else input
+            if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
             sink.openOutput().use { output ->
                 val buffer = ByteArray(BUFFER_SIZE)
                 var received = 0L
                 if (isChunked) {
                     // Chunked bodies have no Content-Length. Read through the terminal chunk.
                     while (true) {
-                        if (!isSessionActive(sessionId, fileId, target)) return discardAsCancelled(sessionId, target)
+                        if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
                         val count = source.read(buffer)
                         if (count < 0) break
-                        if (received + count > target.file.size) {
-                            sink.discard()
-                            return WriteResult.REJECTED
-                        }
+                        if (received + count > target.file.size) return WriteResult.REJECTED
                         output.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                         received += count
-                        session.lastActivityMillis = clock()
-                        onFileProgress(sessionId, fileId, target.file.fileName, received, target.file.size)
+                        reportProgress(sessionId, fileId, target, received)
                     }
                 } else {
                     // A keep-alive HTTP connection does not close after the request body.
                     // For a Content-Length request, stop exactly at the declared file size.
                     while (received < target.file.size) {
-                        if (!isSessionActive(sessionId, fileId, target)) return discardAsCancelled(sessionId, target)
+                        if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
                         val count = source.read(buffer, 0, minOf(buffer.size.toLong(), target.file.size - received).toInt())
-                        if (count < 0) {
-                            return discardAsCancelled(sessionId, target)
-                        }
+                        if (count < 0) return discardAsCancelled(sessionId, session, target)
                         output.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                         received += count
-                        session.lastActivityMillis = clock()
-                        onFileProgress(sessionId, fileId, target.file.fileName, received, target.file.size)
+                        reportProgress(sessionId, fileId, target, received)
                     }
                 }
-                if (received != target.file.size) {
-                    sink.discard()
-                    return WriteResult.REJECTED
-                }
+                if (received != target.file.size) return WriteResult.REJECTED
             }
+            if (verifyChecksums() && target.file.sha256 != null &&
+                !target.file.sha256.equals(digest.digest().joinToString("") { "%02x".format(it) }, ignoreCase = true)
+            ) return WriteResult.REJECTED
+            if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
+            sink.complete()
+            synchronized(stateLock) {
+                // Cancellation can win while the storage provider is publishing the file.
+                // Only this writer owns the sink and can discard it once publication returns.
+                if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
+                val file = sink.file
+                target.state = TargetState.COMPLETED
+                retained = true
+                onFileReceived(sessionId, fileId, file, finishIfDone(sessionId, session), session.info.alias)
+            }
+            return WriteResult.COMPLETED
         } catch (_: Exception) {
-            return discardAsCancelled(sessionId, target)
+            return discardAsCancelled(sessionId, session, target)
+        } finally {
+            if (!retained) sink.discard()
         }
-        if (!isSessionActive(sessionId, fileId, target)) return discardAsCancelled(sessionId, target)
-        if (verifyChecksums() && target.file.sha256 != null && !target.file.sha256.equals(digest.digest().joinToString("") { "%02x".format(it) }, true)) {
-            sink.discard(); return WriteResult.REJECTED
+    }
+
+    private fun reportProgress(sessionId: String, fileId: String, target: Target, received: Long) {
+        synchronized(stateLock) {
+            if (target.state == TargetState.WRITING) {
+                onFileProgress(sessionId, fileId, target.file.fileName, received, target.file.size)
+            }
         }
-        val receivedFile = sink.complete()
-        target.completed = true
-        val sessionComplete = finishIfDone(sessionId, session)
-        onFileReceived(sessionId, fileId, receivedFile, sessionComplete, session.info.alias)
-        return WriteResult.COMPLETED
     }
 
     /** The peer cancelled the session (POST /cancel). */
     fun cancel(sessionId: String) {
-        // Only remember sessions that exist: unauthenticated requests with made-up ids
-        // must not grow this map.
-        val session = sessions.remove(sessionId) ?: return
-        cancelledSessions[sessionId] = clock()
-        abandonSession(sessionId, session)
+        synchronized(stateLock) { cancelPreparedSession(sessionId) }
     }
 
-    fun cancelFile(sessionId: String, fileId: String): Boolean {
+    fun cancelFile(sessionId: String, fileId: String): Boolean = synchronized(stateLock) {
         val session = sessions[sessionId] ?: return false
         val target = session.files[fileId] ?: return false
-        if (target.completed || target.cancelled) return false
-        target.cancelled = true
-        discardOutput(target)
-        val sessionComplete = finishIfDone(sessionId, session)
-        onFileReceiveCancelled(sessionId, fileId, target.file.fileName, sessionComplete)
-        return true
+        cancelTarget(sessionId, session, target)
     }
 
-    fun cancelCurrent(): Boolean = activeSessionId?.let(::cancelSession) == true
+    fun cancelCurrent(): Boolean {
+        val sessionId = synchronized(stateLock) { sessions.entries.lastOrNull()?.key } ?: return false
+        return cancelSession(sessionId)
+    }
 
     /** This device cancelled the session; the peer is told so. */
     fun cancelSession(sessionId: String): Boolean {
-        // containsKey, not `in sessions.keys`: ConcurrentHashMap.keySet() returns KeySetView (API 24+).
-        if (!sessions.containsKey(sessionId)) return false
-        if (cancelledSessions.putIfAbsent(sessionId, clock()) != null) return false
-        val session = sessions.remove(sessionId) ?: return false
-        abandonSession(sessionId, session)
+        val session = synchronized(stateLock) { cancelPreparedSession(sessionId) } ?: return false
         onTransferCancelRequested(session.info, session.remoteAddress, sessionId)
         return true
     }
 
-    /** Stops the idle sweeper and discards every unfinished session, e.g. when the server stops. */
+    private fun cancelPreparedSession(sessionId: String): Session? {
+        val session = sessions[sessionId] ?: return null
+        cancelledSessions[sessionId] = clock()
+        abandonSession(sessionId, session)
+        return session
+    }
+
+    /** Rejects pending decisions and cancels unfinished sessions when the server stops. */
     fun close() {
-        idleSweeper.shutdownNow()
-        for (sessionId in sessions.entries.map { it.key }) {
-            sessions.remove(sessionId)?.let { abandonSession(sessionId, it) }
+        synchronized(stateLock) {
+            if (closed) return
+            closed = true
+            pendingDecisions.forEach { it.ready.countDown() }
+            pendingDecisions.clear()
+            for ((sessionId, session) in sessions.toMap()) abandonSession(sessionId, session)
+            cancelledSessions.clear()
         }
-        cancelledSessions.clear()
+        idleSweeper.shutdownNow()
     }
 
     internal fun expireIdleSessions() {
         try {
-            val now = clock()
-            // Iterate snapshots: ConcurrentHashMap.forEach(BiConsumer) requires API 24.
-            for ((sessionId, session) in sessions.entries.toList()) {
-                val writing = session.files.values.any { it.writing.get() }
-                if (!isIdleExpired(session.lastActivityMillis, now, writing, SESSION_IDLE_TIMEOUT_MS)) continue
-                // remove(key, value) so a session that changed meanwhile is left alone.
-                if (sessions.remove(sessionId, session)) abandonSession(sessionId, session)
-            }
-            for ((sessionId, cancelledAt) in cancelledSessions.entries.toList()) {
-                if (now - cancelledAt >= SESSION_IDLE_TIMEOUT_MS) cancelledSessions.remove(sessionId, cancelledAt)
+            synchronized(stateLock) {
+                if (closed) return
+                val now = clock()
+                for ((sessionId, session) in sessions.toMap()) {
+                    val writing = session.files.values.any { it.state == TargetState.WRITING }
+                    if (isIdleExpired(session.lastActivityMillis, now, writing, SESSION_IDLE_TIMEOUT_MS)) {
+                        abandonSession(sessionId, session)
+                    }
+                }
+                cancelledSessions.entries.removeAll { now - it.value >= SESSION_IDLE_TIMEOUT_MS }
             }
         } catch (exception: Exception) {
             // An exception would cancel all later runs of a scheduled task.
@@ -279,58 +302,25 @@ class IncomingTransferManager internal constructor(
         }
     }
 
-    /**
-     * Ends a session that the caller has already removed from [sessions]. Unfinished files are
-     * cancelled and their partial output removed, and the listener always learns that the
-     * session ended: the last report carries sessionComplete = true. That holds even when
-     * every unfinished file was already cancelled, e.g. the sender aborted its upload (the
-     * write saw EOF) before its /cancel request arrived.
-     */
     private fun abandonSession(sessionId: String, session: Session) {
-        if (activeSessionId == sessionId) activeSessionId = null
-        val pending = session.files.values.filterNot { it.completed || it.cancelled }
-        pending.forEach {
-            it.cancelled = true
-            discardOutput(it)
-        }
-        if (pending.isEmpty()) {
-            session.files.values.firstOrNull { it.cancelled }?.let {
-                onFileReceiveCancelled(sessionId, it.file.id, it.file.fileName, true)
-            }
-            return
-        }
-        pending.forEachIndexed { index, target ->
-            onFileReceiveCancelled(sessionId, target.file.id, target.file.fileName, index == pending.lastIndex)
-        }
+        session.files.values.forEach { cancelTarget(sessionId, session, it) }
     }
 
-    /**
-     * Removes [session] once every file is completed or cancelled. Returns true only for the
-     * caller that removed it, so exactly one report says the session is complete.
-     */
-    private fun finishIfDone(sessionId: String, session: Session): Boolean {
-        if (!session.files.values.all { it.completed || it.cancelled }) return false
-        if (!sessions.remove(sessionId, session)) return false
-        if (activeSessionId == sessionId) activeSessionId = null
+    private fun cancelTarget(sessionId: String, session: Session, target: Target): Boolean {
+        if (target.state.isTerminal) return false
+        target.state = TargetState.CANCELLED
+        onFileReceiveCancelled(sessionId, target.file.id, target.file.fileName, finishIfDone(sessionId, session))
         return true
     }
 
-    private fun discardOutput(target: Target) {
-        target.sink?.discard()
+    private fun finishIfDone(sessionId: String, session: Session): Boolean {
+        if (!session.files.values.all { it.state.isTerminal }) return false
+        sessions.remove(sessionId)
+        return true
     }
 
-    private fun isSessionActive(sessionId: String, fileId: String, target: Target): Boolean =
-        sessions[sessionId]?.files?.get(fileId) === target && !target.cancelled
-
-    /** The upload of [target] stopped early (aborted, cancelled, or storage failed). */
-    private fun discardAsCancelled(sessionId: String, target: Target): WriteResult {
-        target.cancelled = true
-        discardOutput(target)
-        cancelledSessions.remove(sessionId)
-        // A cancelled file is never accepted again, so if it was the last open file the
-        // session is over now; do not leave it for the idle sweep.
-        val sessionComplete = sessions[sessionId]?.let { finishIfDone(sessionId, it) } == true
-        onFileReceiveCancelled(sessionId, target.file.id, target.file.fileName, sessionComplete)
+    private fun discardAsCancelled(sessionId: String, session: Session, target: Target): WriteResult {
+        synchronized(stateLock) { cancelTarget(sessionId, session, target) }
         return WriteResult.CANCELLED
     }
 
@@ -353,21 +343,25 @@ class IncomingTransferManager internal constructor(
     data class IncomingFile(val id: String, val fileName: String, val size: Long, val fileType: String, val sha256: String?, val preview: String? = null)
     data class PrepareUploadResponse(val sessionId: String, val files: Map<String, String>)
     enum class WriteResult { COMPLETED, CANCELLED, REJECTED }
-    @Volatile private var activeSessionId: String? = null
+    private class PendingDecision {
+        val ready = CountDownLatch(1)
+        var options: IncomingReceiveOptions? = null
+    }
+
     private class Session(
         val files: Map<String, Target>,
         val info: DeviceInfo,
         val remoteAddress: String,
         val receiveDirectoryUri: Uri?,
         val saveMediaToGallery: Boolean,
-        @Volatile var lastActivityMillis: Long
+        var lastActivityMillis: Long
     )
     private class Target(val token: String, val file: IncomingFile) {
-        /** Created by the first upload request for this file. */
-        @Volatile var sink: IncomingFileSink? = null
-        @Volatile var completed: Boolean = false
-        @Volatile var cancelled: Boolean = false
-        val writing = AtomicBoolean(false)
+        @Volatile var state = TargetState.WAITING
+    }
+
+    private enum class TargetState(val isTerminal: Boolean) {
+        WAITING(false), WRITING(false), COMPLETED(true), CANCELLED(true)
     }
 
     /** Production storage: shared Downloads, the chosen SAF directory, or the gallery. */
@@ -377,10 +371,8 @@ class IncomingTransferManager internal constructor(
             return object : IncomingFileSink {
                 override fun openOutput(): OutputStream = store.openOutput(destination)
                 override fun discard() = store.discard(destination)
-                override fun complete(): ReceivedFile {
-                    store.complete(destination)
-                    return destination.file
-                }
+                override val file: ReceivedFile = destination.file
+                override fun complete() = store.complete(destination)
             }
         }
     }
