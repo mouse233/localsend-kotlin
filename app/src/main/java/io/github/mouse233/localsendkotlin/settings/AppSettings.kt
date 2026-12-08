@@ -1,5 +1,6 @@
 package io.github.mouse233.localsendkotlin.settings
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -257,6 +258,8 @@ class AppSettings(context: Context) {
      * excluded from backup and device transfer (see data_extraction_rules.xml), so a
      * restored device does not share this device's fingerprint. Older versions stored
      * it in [PREFERENCES_NAME]; it is moved once so existing peers keep recognising us.
+     * A value restored from an older version's backup is removed by
+     * [discardRestoredPlainHttpFingerprint] before it can be moved.
      */
     fun plainHttpFingerprint(): String {
         synchronized(IDENTITY_LOCK) {
@@ -269,6 +272,16 @@ class AppSettings(context: Context) {
             }
             return fingerprint
         }
+    }
+
+    /**
+     * Called after a backup restore. Backups made by versions before the identity was
+     * excluded still carry the original device's plain-HTTP fingerprint in
+     * [PREFERENCES_NAME]; dropping it makes this device generate its own.
+     */
+    @SuppressLint("ApplySharedPref") // The restore agent's process may exit right after this.
+    fun discardRestoredPlainHttpFingerprint() {
+        preferences.edit().remove(HTTP_FINGERPRINT_KEY).commit()
     }
 
     private fun defaultDeviceName(): String = Build.MODEL.ifBlank { "Android" }

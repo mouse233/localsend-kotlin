@@ -72,8 +72,10 @@ class TlsIdentity(context: Context) {
                 if (store.containsAlias(ALIAS)) return store
             } catch (exception: Exception) {
                 // For example a key store restored without its password. Failing here would
-                // crash every launch, so replace the unreadable identity with a new one.
+                // crash every launch, so replace the unreadable identity with a new one, but
+                // keep the old file (outside backups) in case the failure was transient.
                 Log.w(TAG, "Unable to load the TLS identity; generating a new one", exception)
+                preserveUnreadableKeyStore(file)
             }
         }
 
@@ -89,6 +91,12 @@ class TlsIdentity(context: Context) {
         )
         FileOutputStream(file).use { store.store(it, password) }
         return store
+    }
+
+    private fun preserveUnreadableKeyStore(file: File) {
+        val preserved = File(appContext.noBackupFilesDir, UNREADABLE_KEY_STORE_FILE)
+        if (preserved.exists()) preserved.delete()
+        if (!file.renameTo(preserved)) Log.w(TAG, "Unable to keep a copy of the unreadable TLS identity")
     }
 
     private fun createCertificate(
@@ -129,8 +137,22 @@ class TlsIdentity(context: Context) {
         internal fun fingerprintsMatch(expected: String, actual: String): Boolean =
             expected.trim().equals(actual.trim(), ignoreCase = true)
 
+        /**
+         * Called after a backup restore, before the app runs. The identity is excluded from
+         * backup and device transfer, but a restore from an older version's backup, or a
+         * platform that does not filter restored files, could still bring the original
+         * device's key back. Remove it so this device creates its own identity.
+         */
+        @SuppressLint("ApplySharedPref") // The restore agent's process may exit right after this.
+        fun discardRestoredIdentity(context: Context) {
+            val appContext = context.applicationContext ?: context
+            File(appContext.filesDir, KEY_STORE_FILE).delete()
+            appContext.getSharedPreferences(IDENTITY_PREFERENCES_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+
         private const val ALIAS = "localsend"
         private const val KEY_STORE_FILE = "localsend-identity.p12"
+        private const val UNREADABLE_KEY_STORE_FILE = "localsend-identity.unreadable.p12"
         /**
          * Holds the key store password and the plain-HTTP fingerprint. Excluded from backup
          * and device transfer together with [KEY_STORE_FILE]; see data_extraction_rules.xml.

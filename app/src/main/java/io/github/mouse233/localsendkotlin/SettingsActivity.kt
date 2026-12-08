@@ -104,7 +104,18 @@ class SettingsActivity : LocalizedActivity() {
             isChecked = settings.autoSaveFavoriteReceivedFiles()
             setOnCheckedChangeListener { _, checked -> settings.setAutoSaveFavoriteReceivedFiles(checked) }
         }
-        findViewById<android.view.View>(R.id.auto_save_favorites_row).setOnClickListener { autoSaveFavoritesSwitch.toggle() }
+        val autoSaveFavoritesRow = findViewById<android.view.View>(R.id.auto_save_favorites_row).apply {
+            setOnClickListener { autoSaveFavoritesSwitch.toggle() }
+        }
+        // Favorites are matched by fingerprint, which is only verified over TLS, so the
+        // receiver ignores this option without encryption. Show it as unavailable then.
+        // The stored choice is kept and applies again once encryption is turned on.
+        fun updateAutoSaveFavoritesAvailability(encryptionEnabled: Boolean) {
+            autoSaveFavoritesSwitch.isEnabled = encryptionEnabled
+            autoSaveFavoritesRow.isEnabled = encryptionEnabled
+            autoSaveFavoritesRow.alpha = if (encryptionEnabled) 1f else DISABLED_ROW_ALPHA
+        }
+        updateAutoSaveFavoritesAvailability(settings.encryptionEnabled())
         val receivePinSwitch = findViewById<Switch>(R.id.receive_pin_switch).apply {
             isChecked = settings.receivePin() != null
             setOnCheckedChangeListener { _, checked ->
@@ -136,6 +147,7 @@ class SettingsActivity : LocalizedActivity() {
             isChecked = settings.encryptionEnabled()
             setOnCheckedChangeListener { _, checked ->
                 settings.setEncryptionEnabled(checked)
+                updateAutoSaveFavoritesAvailability(checked)
                 reloadNetwork()
             }
         }
@@ -543,5 +555,6 @@ class SettingsActivity : LocalizedActivity() {
         const val ISSUES_URL = "$REPOSITORY_URL/issues"
         const val LICENSE_FILE = "LICENSE"
         const val NOTICE_FILE = "NOTICE"
+        const val DISABLED_ROW_ALPHA = 0.5f
     }
 }

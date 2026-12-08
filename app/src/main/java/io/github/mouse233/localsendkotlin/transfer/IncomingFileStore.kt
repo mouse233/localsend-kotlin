@@ -23,8 +23,7 @@ import java.io.OutputStream
 /** Saves received files in shared Downloads while respecting scoped-storage rules. */
 class IncomingFileStore(context: Context) {
     private val appContext = context.applicationContext
-    @PublishedApi
-    internal val resolver = appContext.contentResolver
+    private val resolver = appContext.contentResolver
     private val settings = AppSettings(appContext)
 
     fun create(
@@ -102,14 +101,12 @@ class IncomingFileStore(context: Context) {
     private fun isGalleryMedia(mimeType: String): Boolean =
         mimeType.startsWith("image/", ignoreCase = true) || mimeType.startsWith("video/", ignoreCase = true)
 
-    /** Opens the destination, runs the writer, and always closes the stream before returning. */
+    /** Opens the destination for writing. The caller must close the returned stream. */
     @SuppressLint("Recycle")
-    internal inline fun <T> withOutput(destination: Destination, writer: (OutputStream) -> T): T {
-        val output = destination.legacyFile?.let(::FileOutputStream)
+    fun openOutput(destination: Destination): OutputStream =
+        destination.legacyFile?.let(::FileOutputStream)
             ?: resolver.openOutputStream(destination.file.uri, "w")
             ?: throw IOException("Unable to open download entry")
-        return output.use(writer)
-    }
 
     fun complete(destination: Destination) {
         if (destination.mediaStorePending) {

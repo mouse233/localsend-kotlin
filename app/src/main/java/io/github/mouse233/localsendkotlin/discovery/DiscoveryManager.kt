@@ -459,11 +459,15 @@ class DiscoveryManager(
         if (fingerprint.isNotBlank()) verifiedHttpsFingerprints[ProtocolDowngradeGuard.normalize(fingerprint)] = true
     }
 
-    /** HTTPS identities seen in this discovery run, listed now, or saved as favorites. */
+    /**
+     * HTTPS identities proven by a TLS handshake in this discovery run, plus favorites saved
+     * as HTTPS. Listed entries are deliberately not included: an HTTPS entry may come from an
+     * unauthenticated multicast announcement, and trusting it would let anyone lock a genuine
+     * HTTP device out of the list by announcing its fingerprint as HTTPS first.
+     */
     private fun knownHttpsFingerprints(): Set<String> {
         // Read keys through Map: ConcurrentHashMap.keySet() returns KeySetView (API 24+).
         val known = HashSet<String>((verifiedHttpsFingerprints as Map<String, Boolean>).keys)
-        devices.values.filter { it.protocol == "https" }.mapTo(known) { it.fingerprint }
         settings.favoriteDevices().filter { it.protocol == "https" }.mapTo(known) { it.fingerprint }
         return known
     }
