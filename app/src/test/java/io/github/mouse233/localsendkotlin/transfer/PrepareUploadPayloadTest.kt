@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -54,6 +55,8 @@ class PrepareUploadPayloadTest {
             request.files.getValue("file-1")
         )
         assertEquals("abc123", request.files.getValue("file-2").sha256)
+        // Only LocalSendServer may mark the fingerprint verified, after checking TLS.
+        assertFalse(request.identityVerified)
     }
 
     @Test

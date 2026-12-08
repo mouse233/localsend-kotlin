@@ -416,8 +416,12 @@ class TransferService : Service(), DiscoveryListener {
             }
             return
         }
+        // The favorite shortcut trusts the sender's fingerprint, which is only proven when it
+        // came with a matching TLS client certificate. Over plain HTTP any device could claim
+        // a favorite's (publicly announced) fingerprint, so ask the user instead.
         val shouldAutoSave = settings.autoSaveReceivedFiles() ||
-            (settings.autoSaveFavoriteReceivedFiles() && settings.isFavorite(request.info.fingerprint))
+            (settings.autoSaveFavoriteReceivedFiles() && request.identityVerified &&
+                settings.isFavorite(request.info.fingerprint))
         if (shouldAutoSave) {
             decide(IncomingReceiveOptions.forAll(request, settings))
             return

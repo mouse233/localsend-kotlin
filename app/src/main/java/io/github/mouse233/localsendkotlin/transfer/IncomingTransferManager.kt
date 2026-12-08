@@ -1,6 +1,8 @@
 package io.github.mouse233.localsendkotlin.transfer
 
 import android.content.Context
+import android.net.Uri
+import android.util.Log
 import io.github.mouse233.localsendkotlin.model.DeviceInfo
 import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.settings.AppSettings
@@ -9,6 +11,8 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -21,13 +25,24 @@ class IncomingTransferManager(
     private val onTransferCancelRequested: (DeviceInfo, String, String) -> Unit,
     private val onFileProgress: (String, String, String, Long, Long) -> Unit,
     private val onFileReceiveCancelled: (String, String, String, Boolean) -> Unit,
-    private val onFileReceived: (sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean, senderAlias: String) -> Unit
+    private val onFileReceived: (sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean, senderAlias: String) -> Unit,
+    private val clock: () -> Long = System::currentTimeMillis
 ) {
     private val fileStore = IncomingFileStore(context)
     private val settings = AppSettings(context)
     private val sessions = ConcurrentHashMap<String, Session>()
     // Use the map keys as a set; ConcurrentHashMap.newKeySet() requires API 24.
     private val cancelledSessions = ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * Accepted sessions whose sender never finishes (it timed out, disconnected, or only
+     * sent prepare-upload) would otherwise stay in memory and in the transfer UI forever.
+     */
+    private val idleSweeper: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "LocalSendIncomingSweeper").apply { isDaemon = true }
+    }.also { executor ->
+        executor.scheduleWithFixedDelay(::expireIdleSessions, SWEEP_INTERVAL_MS, SWEEP_INTERVAL_MS, TimeUnit.MILLISECONDS)
+    }
 
     fun prepare(request: PrepareUploadRequest, remoteAddress: String): PrepareUploadResponse? {
         val decisionLatch = CountDownLatch(1)
@@ -55,11 +70,17 @@ class IncomingTransferManager(
         val effectiveFiles = selectedFiles.mapValues { (fileId, file) ->
             file.copy(fileName = options.displayName(fileId, file.fileName))
         }
-        val targets = effectiveFiles.mapValues { (_, file) ->
-            val token = UUID.randomUUID().toString()
-            Target(token, file, fileStore.create(file.fileName, file.fileType, file.size, options.receiveDirectoryUri, options.saveMediaToGallery))
-        }
-        sessions[sessionId] = Session(targets, request.info, remoteAddress)
+        // Destinations are created on the first upload request for each file, not here:
+        // a sender that never uploads must not leave empty files in the user's folders.
+        val targets = effectiveFiles.mapValues { (_, file) -> Target(UUID.randomUUID().toString(), file) }
+        sessions[sessionId] = Session(
+            targets,
+            request.info,
+            remoteAddress,
+            options.receiveDirectoryUri,
+            options.saveMediaToGallery,
+            lastActivityMillis = clock()
+        )
         activeSessionId = sessionId
         onSessionPrepared(sessionId, request.copy(files = effectiveFiles))
         return PrepareUploadResponse(sessionId, targets.mapValues { it.value.token })
@@ -77,10 +98,44 @@ class IncomingTransferManager(
         val target = session?.files?.get(fileId)
             ?: return if (cancelledSessions.remove(sessionId) == true) WriteResult.CANCELLED else WriteResult.REJECTED
         if (target.token != token || contentLength != null && contentLength != target.file.size) return WriteResult.REJECTED
+        if (target.completed || target.cancelled) return WriteResult.REJECTED
+        // Two requests for the same file would truncate and interleave one destination.
+        if (!target.writing.compareAndSet(false, true)) return WriteResult.REJECTED
+        try {
+            session.lastActivityMillis = clock()
+            return writeTarget(sessionId, fileId, session, target, input, isChunked)
+        } finally {
+            session.lastActivityMillis = clock()
+            target.writing.set(false)
+        }
+    }
+
+    private fun writeTarget(
+        sessionId: String,
+        fileId: String,
+        session: Session,
+        target: Target,
+        input: InputStream,
+        isChunked: Boolean
+    ): WriteResult {
+        if (!isSessionActive(sessionId, fileId, target)) return discardAsCancelled(sessionId, target)
+        val destination = try {
+            fileStore.create(
+                target.file.fileName,
+                target.file.fileType,
+                target.file.size,
+                session.receiveDirectoryUri,
+                session.saveMediaToGallery
+            )
+        } catch (exception: Exception) {
+            Log.w(TAG, "Unable to create destination for ${target.file.fileName}", exception)
+            return discardAsCancelled(sessionId, target)
+        }
+        target.destination = destination
         val digest = MessageDigest.getInstance("SHA-256")
         val source = if (isChunked) ChunkedInputStream(input) else input
         try {
-            fileStore.withOutput(target.destination) { output ->
+            fileStore.withOutput(destination) { output ->
                 val buffer = ByteArray(BUFFER_SIZE)
                 var received = 0L
                 if (isChunked) {
@@ -90,12 +145,13 @@ class IncomingTransferManager(
                         val count = source.read(buffer)
                         if (count < 0) break
                         if (received + count > target.file.size) {
-                            fileStore.discard(target.destination)
+                            fileStore.discard(destination)
                             return WriteResult.REJECTED
                         }
                         output.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                         received += count
+                        session.lastActivityMillis = clock()
                         onFileProgress(sessionId, fileId, target.file.fileName, received, target.file.size)
                     }
                 } else {
@@ -110,11 +166,12 @@ class IncomingTransferManager(
                         output.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                         received += count
+                        session.lastActivityMillis = clock()
                         onFileProgress(sessionId, fileId, target.file.fileName, received, target.file.size)
                     }
                 }
                 if (received != target.file.size) {
-                    fileStore.discard(target.destination)
+                    fileStore.discard(destination)
                     return WriteResult.REJECTED
                 }
             }
@@ -123,32 +180,27 @@ class IncomingTransferManager(
         }
         if (!isSessionActive(sessionId, fileId, target)) return discardAsCancelled(sessionId, target)
         if (settings.verifyReceivedChecksums() && target.file.sha256 != null && !target.file.sha256.equals(digest.digest().joinToString("") { "%02x".format(it) }, true)) {
-            fileStore.discard(target.destination); return WriteResult.REJECTED
+            fileStore.discard(destination); return WriteResult.REJECTED
         }
-        fileStore.complete(target.destination)
+        fileStore.complete(destination)
         target.completed = true
         val sessionComplete = sessions[sessionId]?.files?.values?.all { it.completed || it.cancelled } == true
         if (sessionComplete) sessions.remove(sessionId)
         if (sessionComplete && activeSessionId == sessionId) activeSessionId = null
-        onFileReceived(sessionId, fileId, target.destination.file, sessionComplete, session.info.alias)
+        onFileReceived(sessionId, fileId, destination.file, sessionComplete, session.info.alias)
         return WriteResult.COMPLETED
     }
 
     fun cancel(sessionId: String) {
         cancelledSessions[sessionId] = true
-        sessions.remove(sessionId)?.files?.values?.filterNot { it.completed }?.forEach {
-            it.cancelled = true
-            fileStore.discard(it.destination)
-            onFileReceiveCancelled(sessionId, it.file.id, it.file.fileName, true)
-        }
-        if (activeSessionId == sessionId) activeSessionId = null
+        sessions.remove(sessionId)?.let { abandonSession(sessionId, it) }
     }
 
     fun cancelFile(sessionId: String, fileId: String): Boolean {
         val target = sessions[sessionId]?.files?.get(fileId) ?: return false
         if (target.completed || target.cancelled) return false
         target.cancelled = true
-        fileStore.discard(target.destination)
+        discardDestination(target)
         val sessionComplete = sessions[sessionId]?.files?.values?.all { it.completed || it.cancelled } == true
         onFileReceiveCancelled(sessionId, fileId, target.file.fileName, sessionComplete)
         if (sessionComplete) {
@@ -161,31 +213,76 @@ class IncomingTransferManager(
     fun cancelCurrent(): Boolean = activeSessionId?.let(::cancelSession) == true
 
     fun cancelSession(sessionId: String): Boolean {
-        if (sessionId !in sessions.keys) return false
+        // containsKey, not `in sessions.keys`: ConcurrentHashMap.keySet() returns KeySetView (API 24+).
+        if (!sessions.containsKey(sessionId)) return false
         if (cancelledSessions.putIfAbsent(sessionId, true) != null) return false
         val session = sessions.remove(sessionId) ?: return false
-        if (activeSessionId == sessionId) activeSessionId = null
-        session.files.values.filterNot { it.completed }.forEach {
-            it.cancelled = true
-            fileStore.discard(it.destination)
-            onFileReceiveCancelled(sessionId, it.file.id, it.file.fileName, true)
-        }
+        abandonSession(sessionId, session)
         onTransferCancelRequested(session.info, session.remoteAddress, sessionId)
         return true
+    }
+
+    /** Stops the idle sweeper and discards every unfinished session, e.g. when the server stops. */
+    fun close() {
+        idleSweeper.shutdownNow()
+        for (sessionId in sessions.entries.map { it.key }) {
+            sessions.remove(sessionId)?.let { abandonSession(sessionId, it) }
+        }
+    }
+
+    private fun expireIdleSessions() {
+        try {
+            val now = clock()
+            // Iterate a snapshot: ConcurrentHashMap.forEach(BiConsumer) requires API 24.
+            for ((sessionId, session) in sessions.entries.toList()) {
+                val writing = session.files.values.any { it.writing.get() }
+                if (!isIdleExpired(session.lastActivityMillis, now, writing, SESSION_IDLE_TIMEOUT_MS)) continue
+                // remove(key, value) so a session that changed meanwhile is left alone.
+                if (sessions.remove(sessionId, session)) {
+                    Log.i(TAG, "Expiring idle incoming session $sessionId")
+                    abandonSession(sessionId, session)
+                }
+            }
+        } catch (exception: Exception) {
+            // An exception would cancel all later runs of a scheduled task.
+            Log.w(TAG, "Idle session sweep failed", exception)
+        }
+    }
+
+    /** Marks unfinished files cancelled and removes their partial output. The session must already be removed. */
+    private fun abandonSession(sessionId: String, session: Session) {
+        session.files.values.filterNot { it.completed || it.cancelled }.forEach {
+            it.cancelled = true
+            discardDestination(it)
+            onFileReceiveCancelled(sessionId, it.file.id, it.file.fileName, true)
+        }
+        if (activeSessionId == sessionId) activeSessionId = null
+    }
+
+    private fun discardDestination(target: Target) {
+        target.destination?.let(fileStore::discard)
     }
 
     private fun isSessionActive(sessionId: String, fileId: String, target: Target): Boolean =
         sessions[sessionId]?.files?.get(fileId) === target && !target.cancelled
 
     private fun discardAsCancelled(sessionId: String, target: Target): WriteResult {
-        fileStore.discard(target.destination)
+        discardDestination(target)
         cancelledSessions.remove(sessionId)
         target.cancelled = true
         onFileReceiveCancelled(sessionId, target.file.id, target.file.fileName, false)
         return WriteResult.CANCELLED
     }
 
-    data class PrepareUploadRequest(val info: DeviceInfo, val files: Map<String, IncomingFile>) {
+    data class PrepareUploadRequest(
+        val info: DeviceInfo,
+        val files: Map<String, IncomingFile>,
+        /**
+         * True only when [info].fingerprint was checked against the sender's TLS client
+         * certificate. Over plain HTTP the fingerprint is just a claim in the request body.
+         */
+        val identityVerified: Boolean = false
+    ) {
         fun messageText(): String? {
             if (files.size != 1) return null
             val file = files.values.first()
@@ -197,10 +294,32 @@ class IncomingTransferManager(
     data class PrepareUploadResponse(val sessionId: String, val files: Map<String, String>)
     enum class WriteResult { COMPLETED, CANCELLED, REJECTED }
     @Volatile private var activeSessionId: String? = null
-    private data class Session(val files: Map<String, Target>, val info: DeviceInfo, val remoteAddress: String)
-    private data class Target(val token: String, val file: IncomingFile, val destination: IncomingFileStore.Destination, var completed: Boolean = false, @Volatile var cancelled: Boolean = false)
-    private companion object {
-        const val BUFFER_SIZE = 32 * 1024
-        const val DECISION_TIMEOUT_SECONDS = 60L
+    private class Session(
+        val files: Map<String, Target>,
+        val info: DeviceInfo,
+        val remoteAddress: String,
+        val receiveDirectoryUri: Uri?,
+        val saveMediaToGallery: Boolean,
+        @Volatile var lastActivityMillis: Long
+    )
+    private class Target(val token: String, val file: IncomingFile) {
+        /** Created by the first upload request for this file. */
+        @Volatile var destination: IncomingFileStore.Destination? = null
+        @Volatile var completed: Boolean = false
+        @Volatile var cancelled: Boolean = false
+        val writing = AtomicBoolean(false)
+    }
+
+    companion object {
+        private const val TAG = "IncomingTransferManager"
+        private const val BUFFER_SIZE = 32 * 1024
+        /** Senders must wait longer than this; see UploadClient.PREPARE_RESPONSE_TIMEOUT_SECONDS. */
+        internal const val DECISION_TIMEOUT_SECONDS = 60L
+        internal const val SESSION_IDLE_TIMEOUT_MS = 5 * 60 * 1000L
+        private const val SWEEP_INTERVAL_MS = 30 * 1000L
+
+        /** A session expires only when no file is being written and nothing happened for [timeoutMillis]. */
+        internal fun isIdleExpired(lastActivityMillis: Long, nowMillis: Long, anyFileWriting: Boolean, timeoutMillis: Long): Boolean =
+            !anyFileWriting && nowMillis - lastActivityMillis >= timeoutMillis
     }
 }

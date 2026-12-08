@@ -3,6 +3,7 @@ package io.github.mouse233.localsendkotlin.security
 import android.content.Context
 import android.annotation.SuppressLint
 import android.util.Base64
+import android.util.Log
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
@@ -66,8 +67,14 @@ class TlsIdentity(context: Context) {
         val file = File(appContext.filesDir, KEY_STORE_FILE)
         val store = KeyStore.getInstance("PKCS12")
         if (file.exists()) {
-            FileInputStream(file).use { store.load(it, password) }
-            if (store.containsAlias(ALIAS)) return store
+            try {
+                FileInputStream(file).use { store.load(it, password) }
+                if (store.containsAlias(ALIAS)) return store
+            } catch (exception: Exception) {
+                // For example a key store restored without its password. Failing here would
+                // crash every launch, so replace the unreadable identity with a new one.
+                Log.w(TAG, "Unable to load the TLS identity; generating a new one", exception)
+            }
         }
 
         store.load(null, password)
@@ -105,7 +112,7 @@ class TlsIdentity(context: Context) {
     }
 
     private fun password(): String {
-        val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val preferences = appContext.getSharedPreferences(IDENTITY_PREFERENCES_NAME, Context.MODE_PRIVATE)
         preferences.getString(PASSWORD_KEY, null)?.let { return it }
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
@@ -124,7 +131,12 @@ class TlsIdentity(context: Context) {
 
         private const val ALIAS = "localsend"
         private const val KEY_STORE_FILE = "localsend-identity.p12"
-        private const val PREFERENCES_NAME = "localsend_identity"
+        /**
+         * Holds the key store password and the plain-HTTP fingerprint. Excluded from backup
+         * and device transfer together with [KEY_STORE_FILE]; see data_extraction_rules.xml.
+         */
+        const val IDENTITY_PREFERENCES_NAME = "localsend_identity"
+        private const val TAG = "TlsIdentity"
         private const val PASSWORD_KEY = "key_store_password"
         private const val KEY_SIZE_BITS = 2048
         private const val CLOCK_SKEW_MS = 60_000L

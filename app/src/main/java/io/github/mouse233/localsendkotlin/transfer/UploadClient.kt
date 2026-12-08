@@ -210,7 +210,9 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
             .url(prepareUrl)
             .post(gson.toJson(PrepareRequest(identity.deviceInfo(), files.associateBy { it.id })).toRequestBody(JSON))
             .build()
-        return transfer.execute(request) { response ->
+        // The receiver answers prepare-upload only after a person accepts or declines,
+        // so this response must not use the short read timeout of data requests.
+        return transfer.execute(request, readTimeoutSeconds = PREPARE_RESPONSE_TIMEOUT_SECONDS) { response ->
             if (response.code == 401) return@execute PrepareResult.PinRequired
             if (response.code == 429) throw IllegalStateException(text(R.string.pin_too_many_attempts))
             if (response.code == 204) return@execute PrepareResult.NoTransfer
@@ -317,8 +319,12 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
             callback()
         }
 
-        fun <T> execute(request: Request, read: (Response) -> T): T {
-            val requestCall = client(device).newCall(request)
+        fun <T> execute(request: Request, readTimeoutSeconds: Long? = null, read: (Response) -> T): T {
+            val baseClient = client(device)
+            val requestClient = readTimeoutSeconds?.let {
+                baseClient.newBuilder().readTimeout(it, TimeUnit.SECONDS).build()
+            } ?: baseClient
+            val requestCall = requestClient.newCall(request)
             synchronized(this) {
                 checkCancelled()
                 call = requestCall
@@ -354,6 +360,12 @@ class UploadClient(context: Context, private val identity: LocalIdentity) {
         private const val BUFFER_SIZE = 32 * 1024
         private const val MAX_PIN_ATTEMPTS = 3
         private const val PIN_DIALOG_TIMEOUT_MS = 120_000L
+        /**
+         * Longer than this app's own receiver decision window (60 s) and long enough for
+         * the reference LocalSend receiver, which waits for the user without a limit.
+         * The user can still cancel at any time, which cancels the pending call.
+         */
+        internal const val PREPARE_RESPONSE_TIMEOUT_SECONDS = 300L
         private const val PIN_WAIT_POLL_MS = 250L
     }
 }

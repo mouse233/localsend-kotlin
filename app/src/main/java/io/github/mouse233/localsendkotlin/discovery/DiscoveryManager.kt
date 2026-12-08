@@ -57,6 +57,12 @@ class DiscoveryManager(
     private val settings = AppSettings(appContext)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val devices = ConcurrentHashMap<String, RemoteDevice>()
+    /**
+     * Fingerprints proven by a TLS handshake (our pinned register request, or a peer's
+     * client certificate on our HTTPS server). Kept across [refresh] so that clearing the
+     * list does not reopen a window for HTTP impersonation. Keys are normalized.
+     */
+    private val verifiedHttpsFingerprints = ConcurrentHashMap<String, Boolean>()
     private val running = AtomicBoolean(false)
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -116,6 +122,9 @@ class DiscoveryManager(
         }
         servers.forEach { it.stop() }
         servers = emptyList()
+        // Discard partially received files and stop the idle-session sweeper.
+        incomingTransfers?.close()
+        incomingTransfers = null
         multicastLock?.let { lock -> if (lock.isHeld) lock.release() }
         multicastLock = null
         executor?.shutdownNow()
@@ -154,16 +163,22 @@ class DiscoveryManager(
             )
             incomingTransfers = transferManager
             val startedServers = ArrayList<LocalSendServer>()
+            val serverEncryptionEnabled = settings.encryptionEnabled()
             selectedInterfaces.flatMap { it.addresses }.forEach { address ->
                 try {
                     LocalSendServer(
                         gson,
                         identity.tlsIdentity,
                         identity::deviceInfo,
-                        ::registerDevice,
+                        { device, remoteAddress ->
+                            // With encryption on, LocalSendServer has already matched the
+                            // fingerprint to the peer's TLS client certificate.
+                            if (serverEncryptionEnabled) markVerifiedHttps(device.fingerprint)
+                            registerDevice(device, remoteAddress)
+                        },
                         transferManager,
                         settings.port(),
-                        settings.encryptionEnabled(),
+                        serverEncryptionEnabled,
                         bindAddress = address,
                         receivePin = settings::receivePin,
                         onTransferCancelled = UploadClient::cancel
@@ -271,6 +286,7 @@ class DiscoveryManager(
                     response.handshake?.peerCertificates?.firstOrNull()?.let(TlsIdentity::certificateFingerprint)
                 } else null
                 if (expectedFingerprint != null && !expectedFingerprint.equals(peerFingerprint, ignoreCase = true)) return null
+                peerFingerprint?.let(::markVerifiedHttps)
                 RegistrationResult(gson.fromJson(response.body?.charStream(), RegisterResponse::class.java), peerFingerprint)
             }
         } catch (exception: Exception) {
@@ -421,6 +437,10 @@ class DiscoveryManager(
 
     private fun registerDevice(device: DeviceInfo, address: String) {
         if (!isCompatible(device) || device.fingerprint == identity.deviceInfo().fingerprint) return
+        if (ProtocolDowngradeGuard.isDowngrade(device.protocol, device.fingerprint, knownHttpsFingerprints())) {
+            Log.w(TAG, "Ignoring plain-HTTP announcement from $address that claims a known HTTPS identity")
+            return
+        }
         val key = device.fingerprint.ifBlank { "$address:${device.port}" }
         devices[key] = RemoteDevice(
             alias = device.alias,
@@ -433,6 +453,19 @@ class DiscoveryManager(
             downloadEnabled = device.download
         )
         publishDevices()
+    }
+
+    private fun markVerifiedHttps(fingerprint: String) {
+        if (fingerprint.isNotBlank()) verifiedHttpsFingerprints[ProtocolDowngradeGuard.normalize(fingerprint)] = true
+    }
+
+    /** HTTPS identities seen in this discovery run, listed now, or saved as favorites. */
+    private fun knownHttpsFingerprints(): Set<String> {
+        // Read keys through Map: ConcurrentHashMap.keySet() returns KeySetView (API 24+).
+        val known = HashSet<String>((verifiedHttpsFingerprints as Map<String, Boolean>).keys)
+        devices.values.filter { it.protocol == "https" }.mapTo(known) { it.fingerprint }
+        settings.favoriteDevices().filter { it.protocol == "https" }.mapTo(known) { it.fingerprint }
+        return known
     }
 
     private fun isCompatible(device: DeviceInfo): Boolean =

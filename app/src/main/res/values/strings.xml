@@ -22,7 +22,7 @@
     <string name="favorite_already_exists">This device is already in Favorites</string>
     <string name="favorite_connection_failed">Could not connect to this LocalSend device</string>
     <string name="settings_auto_save_favorites">Auto-save from favorites</string>
-    <string name="settings_auto_save_favorites_summary">Automatically save files from devices in Favorites.</string>
+    <string name="settings_auto_save_favorites_summary">Automatically save files from devices in Favorites. Requires encryption, so the sender\'s identity can be verified.</string>
     <string name="device_actions">Device actions</string>
     <string name="favorite_device">Favorite</string>
     <string name="unfavorite_device">Remove from favorites</string>
