@@ -81,19 +81,24 @@ class DiscoveryManager(
 
     @Volatile private var executor: ExecutorService? = null
     @Volatile private var legacyScanExecutor: ExecutorService? = null
-    @Volatile private var multicastReceiveExecutor: ExecutorService? = null
+    /** Sockets used to send announcements; owned and closed by the current [runScope]. */
     @Volatile private var multicastSockets: List<MulticastSocket> = emptyList()
-    @Volatile private var servers: List<LocalSendServer> = emptyList()
     @Volatile private var incomingTransfers: IncomingTransferManager? = null
-    @Volatile private var multicastLock: WifiManager.MulticastLock? = null
-    @Volatile private var legacyProcessNetworkBound = false
+    /** Resources of the current run. Replaced on every [start], closed by [stop]. */
+    @Volatile private var runScope: ResourceScope? = null
+    /** Serializes [start] and [stop] with each other and with a run ending on its own. */
+    private val lifecycleLock = Any()
 
     fun start() {
-        if (!running.compareAndSet(false, true)) return
-        val worker = Executors.newFixedThreadPool(2)
-        executor = worker
-        legacyScanExecutor = Executors.newFixedThreadPool(LEGACY_SCAN_PARALLELISM)
-        worker.execute { runDiscovery() }
+        synchronized(lifecycleLock) {
+            if (!running.compareAndSet(false, true)) return
+            val scope = ResourceScope { exception -> Log.w(TAG, "Unable to release a discovery resource", exception) }
+            runScope = scope
+            val worker = Executors.newFixedThreadPool(2)
+            executor = worker
+            legacyScanExecutor = Executors.newFixedThreadPool(LEGACY_SCAN_PARALLELISM)
+            worker.execute { runDiscovery(scope) }
+        }
     }
 
     fun announce() {
@@ -109,33 +114,34 @@ class DiscoveryManager(
         announce()
     }
 
-    fun stop() {
-        if (!running.compareAndSet(true, false)) return
-        multicastSockets.forEach { it.close() }
-        multicastSockets = emptyList()
-        multicastReceiveExecutor?.shutdownNow()
-        multicastReceiveExecutor = null
-        if (legacyProcessNetworkBound) {
-            // setProcessDefaultNetwork is the API 21-compatible counterpart to socket binding.
-            ConnectivityManager.setProcessDefaultNetwork(null)
-            legacyProcessNetworkBound = false
+    /**
+     * Stops discovery. When this returns, the run's servers, sockets, threads, multicast lock
+     * and network binding are released, even if the run is still starting: anything it tries
+     * to create afterwards is refused. Callers such as TransferService.restartNetwork rely on
+     * this to rebind the port straight away.
+     */
+    fun stop() = stopRun(null)
+
+    /** Stops the current run; with [scope], only if that run is still the current one. */
+    private fun stopRun(scope: ResourceScope?) {
+        synchronized(lifecycleLock) {
+            val current = runScope
+            if (scope != null && current !== scope) return
+            if (!running.compareAndSet(true, false)) return
+            runScope = null
+            current?.close()
+            multicastSockets = emptyList()
+            executor?.shutdownNow()
+            executor = null
+            legacyScanExecutor?.shutdownNow()
+            legacyScanExecutor = null
         }
-        servers.forEach { it.stop() }
-        servers = emptyList()
-        // Discard partially received files and stop the idle-session sweeper.
-        incomingTransfers?.close()
-        incomingTransfers = null
-        multicastLock?.let { lock -> if (lock.isHeld) lock.release() }
-        multicastLock = null
-        executor?.shutdownNow()
-        executor = null
-        legacyScanExecutor?.shutdownNow()
-        legacyScanExecutor = null
     }
 
-    private fun runDiscovery() {
+    private fun runDiscovery(scope: ResourceScope) {
         try {
-            acquireMulticastLock()
+            scope.open(::acquireMulticastLock) { lock -> if (lock.isHeld) lock.release() }
+            if (!scope.isOpen) return
             val selectedInterfaces = selectedInterfaces()
             if (selectedInterfaces.isEmpty()) {
                 throw IOException(text(R.string.discovery_no_interface))
@@ -161,14 +167,29 @@ class DiscoveryManager(
                     mainHandler.post { listener.onFileReceived(sessionId, fileId, file, sessionComplete, senderAlias) }
                 }
             )
-            incomingTransfers = transferManager
-            val startedServers = ArrayList<LocalSendServer>()
+            // Through the scope so that a run stopped while starting cannot replace the
+            // manager of a later run on this instance. Released after the servers (scopes
+            // release newest first): discards partially received files and stops the
+            // manager's idle-session sweeper.
+            scope.open({ transferManager.also { incomingTransfers = it } }) { manager ->
+                if (incomingTransfers === manager) incomingTransfers = null
+                manager.close()
+            } ?: run {
+                // Already stopped: the manager's sweeper thread started in its constructor.
+                transferManager.close()
+                return
+            }
+            // Load (on first launch: generate) the TLS identity before any server is opened;
+            // key generation can take seconds on old devices and must not hold the scope lock.
+            val tlsIdentity = identity.tlsIdentity
             val serverEncryptionEnabled = settings.encryptionEnabled()
-            selectedInterfaces.flatMap { it.addresses }.forEach { address ->
+            var startedServers = 0
+            for (address in selectedInterfaces.flatMap { it.addresses }) {
+                var localServer: LocalSendServer? = null
                 try {
-                    LocalSendServer(
+                    val server = LocalSendServer(
                         gson,
-                        identity.tlsIdentity,
+                        tlsIdentity,
                         identity::deviceInfo,
                         { device, remoteAddress ->
                             // With encryption on, LocalSendServer has already matched the
@@ -182,37 +203,48 @@ class DiscoveryManager(
                         bindAddress = address,
                         receivePin = settings::receivePin,
                         onTransferCancelled = UploadClient::cancel
-                    ).also { localServer ->
-                        localServer.start(SOCKET_READ_TIMEOUT_MS, false)
-                        startedServers += localServer
-                        Log.i(TAG, "Listening for LocalSend HTTP on $address:${settings.port()}")
-                    }
+                    )
+                    localServer = server
+                    scope.open({ server.also { it.start(SOCKET_READ_TIMEOUT_MS, false) } }) { it.stop() } ?: return
+                    startedServers++
+                    Log.i(TAG, "Listening for LocalSend HTTP on $address:${settings.port()}")
                 } catch (exception: Exception) {
+                    // A failed bind leaves NanoHTTPD's server socket open.
+                    localServer?.stop()
                     Log.w(TAG, "Unable to listen on $address:${settings.port()}", exception)
                 }
             }
-            if (startedServers.isEmpty()) throw IOException(text(R.string.discovery_listen_failed))
-            servers = startedServers
+            if (startedServers == 0) throw IOException(text(R.string.discovery_listen_failed))
 
             val transports = selectedInterfaces.mapNotNull { createTransport(it) }
-            prepareProcessNetworkBinding(transports)
-            val sockets = transports.mapNotNull { transport ->
+            scope.open({ if (bindProcessToNetwork(transports)) Unit else null }) {
+                // setProcessDefaultNetwork is the API 21-compatible counterpart to socket binding.
+                ConnectivityManager.setProcessDefaultNetwork(null)
+            }
+            val sockets = ArrayList<MulticastSocket>()
+            for (transport in transports) {
                 try {
-                    createMulticastSocket(transport).also {
-                        Log.i(TAG, "Listening for LocalSend discovery on ${transport.interfaceInfo.name}")
-                    }
+                    // Publish inside open() so that stop(), which clears the list after closing
+                    // the scope, always leaves it empty.
+                    scope.open({
+                        createMulticastSocket(transport).also { socket ->
+                            sockets += socket
+                            multicastSockets = sockets.toList()
+                        }
+                    }) { it.close() } ?: return
+                    Log.i(TAG, "Listening for LocalSend discovery on ${transport.interfaceInfo.name}")
                 } catch (exception: Exception) {
                     Log.w(TAG, "Unable to listen for multicast on ${transport.interfaceInfo.name}", exception)
-                    null
                 }
             }
-            multicastSockets = sockets
-            multicastReceiveExecutor = Executors.newFixedThreadPool(sockets.size.coerceAtLeast(1))
-            sockets.forEach { multicastReceiveExecutor?.execute { receiveAnnouncements(it) } }
+            val receiveExecutor = scope.open({ Executors.newFixedThreadPool(sockets.size.coerceAtLeast(1)) }) {
+                it.shutdownNow()
+            } ?: return
+            sockets.forEach { socket -> receiveExecutor.execute { receiveAnnouncements(socket, scope) } }
             sendAnnouncement(announce = true)
             scheduleMulticastRetries()
             scheduleStagedDiscovery()
-            while (running.get()) {
+            while (scope.isOpen) {
                 try {
                     Thread.sleep(500L)
                 } catch (_: InterruptedException) {
@@ -222,9 +254,15 @@ class DiscoveryManager(
             }
         } catch (exception: Exception) {
             Log.e(TAG, "Unable to start LocalSend discovery", exception)
-            reportError(text(R.string.discovery_start_failed, exception.message ?: text(R.string.discovery_network_error)))
+            // A failure caused by stop() closing things under a starting run is not an error.
+            if (scope.isOpen) {
+                reportError(text(R.string.discovery_start_failed, exception.message ?: text(R.string.discovery_network_error)))
+            }
         } finally {
-            stop()
+            // Stop only if this is still the current run, then make sure everything this run
+            // opened is released even if a later start() replaced it.
+            stopRun(scope)
+            scope.close()
         }
     }
 
@@ -242,9 +280,9 @@ class DiscoveryManager(
         } catch (_: Exception) { }
     }
 
-    private fun receiveAnnouncements(multicastSocket: MulticastSocket) {
+    private fun receiveAnnouncements(multicastSocket: MulticastSocket, scope: ResourceScope) {
         val buffer = ByteArray(MAX_PACKET_SIZE)
-        while (running.get()) {
+        while (scope.isOpen) {
             val packet = DatagramPacket(buffer, buffer.size)
             try {
                 multicastSocket.receive(packet)
@@ -252,7 +290,7 @@ class DiscoveryManager(
                 val device = gson.fromJson(message, DeviceInfoPayload::class.java)?.toDeviceInfo() ?: continue
                 processAnnouncement(device, packet.address.hostAddress ?: continue)
             } catch (exception: IOException) {
-                if (running.get()) reportError(text(R.string.discovery_connection_lost))
+                if (scope.isOpen) reportError(text(R.string.discovery_connection_lost))
                 return
             } catch (exception: Exception) {
                 // Ignore malformed packets from unrelated services on the multicast address.
@@ -486,9 +524,9 @@ class DiscoveryManager(
         mainHandler.post { listener.onDiscoveryError(message) }
     }
 
-    private fun acquireMulticastLock() {
-        val wifiManager = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-        multicastLock = wifiManager.createMulticastLock("localsend-discovery").apply {
+    private fun acquireMulticastLock(): WifiManager.MulticastLock? {
+        val wifiManager = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return null
+        return wifiManager.createMulticastLock("localsend-discovery").apply {
             setReferenceCounted(false)
             acquire()
         }
@@ -498,7 +536,18 @@ class DiscoveryManager(
     @Throws(IOException::class)
     private fun createMulticastSocket(transport: InterfaceTransport): MulticastSocket {
         val group = InetAddress.getByName(settings.multicastAddress())
-        return MulticastSocket(null).apply {
+        val socket = MulticastSocket(null)
+        try {
+            return configureMulticastSocket(socket, transport, group)
+        } catch (exception: Exception) {
+            // Do not leak a half-configured socket that may already hold the port.
+            socket.close()
+            throw exception
+        }
+    }
+
+    private fun configureMulticastSocket(socket: MulticastSocket, transport: InterfaceTransport, group: InetAddress): MulticastSocket {
+        return socket.apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
                 transport.network?.bindSocket(this)
             }
@@ -535,13 +584,14 @@ class DiscoveryManager(
         return InterfaceTransport(interfaceInfo, network, networkInterface)
     }
 
-    private fun prepareProcessNetworkBinding(transports: List<InterfaceTransport>) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 || transports.size != 1) return
-        val network = transports.first().network ?: return
+    /** Binds the process to the only selected network on Android 5.0; returns true if it did. */
+    private fun bindProcessToNetwork(transports: List<InterfaceTransport>): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1 || transports.size != 1) return false
+        val network = transports.first().network ?: return false
         if (!ConnectivityManager.setProcessDefaultNetwork(network)) {
             throw IOException(text(R.string.discovery_bind_failed))
         }
-        legacyProcessNetworkBound = true
+        return true
     }
 
     private fun ipv4ToInt(address: Inet4Address): Int {
