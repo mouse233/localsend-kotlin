@@ -60,7 +60,8 @@ class IncomingTransferManager internal constructor(
         onFileReceived
     )
 
-    // Serializes lifecycle changes and callback order. Storage and network I/O run outside it.
+    // Serializes lifecycle changes and callback order. Callbacks under this lock must return
+    // promptly. Storage and network I/O run outside it.
     private val stateLock = Any()
     private var closed = false
     private val pendingDecisions = HashSet<PendingDecision>()

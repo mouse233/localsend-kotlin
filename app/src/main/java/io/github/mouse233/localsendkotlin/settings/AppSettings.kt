@@ -120,6 +120,10 @@ class AppSettings(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    internal fun httpsFavoriteFingerprints(): List<String> = favoriteDevices()
+        .filter { it.protocol.equals("https", ignoreCase = true) }
+        .map { it.fingerprint }
+
     fun isFavorite(fingerprint: String): Boolean = favoriteDevices().any {
         it.fingerprint.equals(fingerprint, ignoreCase = true)
     }

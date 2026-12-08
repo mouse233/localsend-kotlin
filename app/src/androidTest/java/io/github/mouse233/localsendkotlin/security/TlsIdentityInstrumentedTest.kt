@@ -5,6 +5,8 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.mouse233.localsendkotlin.LocalSendBackupAgent
+import io.github.mouse233.localsendkotlin.settings.AppSettings
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
@@ -55,6 +57,7 @@ class TlsIdentityInstrumentedTest {
     fun tearDown() {
         if (::context.isInitialized) {
             preferences.edit().clear().commit()
+            context.getSharedPreferences("app_settings", Context.MODE_PRIVATE).edit().clear().commit()
             context.filesDir.deleteRecursively()
         }
     }
@@ -112,6 +115,54 @@ class TlsIdentityInstrumentedTest {
         assertThrows(CertificateException::class.java) {
             reloaded.trustManagerFor(wrongFingerprint).checkServerTrusted(arrayOf(certificate), "RSA")
         }
+    }
+
+    @Test
+    fun wrongPasswordRecreatesIdentityAndPreservesTheUnreadableStore() {
+        val original = TlsIdentity(context)
+        val originalBytes = keyStoreFile.readBytes()
+        assertTrue(preferences.edit().putString("key_store_password", UUID.randomUUID().toString()).commit())
+
+        val replacement = TlsIdentity(context)
+        val archived = File(context.noBackupFilesDir, "localsend-identity.unreadable.p12")
+        assertArrayEquals(originalBytes, archived.readBytes())
+        assertTrue(original.fingerprint != replacement.fingerprint)
+        assertEquals(replacement.fingerprint, TlsIdentity(context.reopen()).fingerprint)
+    }
+
+    @Test
+    fun upgradeMigratesTheLegacyHttpFingerprintWithoutChangingIt() {
+        val legacyPreferences = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+        val legacyFingerprint = UUID.randomUUID().toString()
+        assertTrue(legacyPreferences.edit().putString("http_fingerprint", legacyFingerprint).commit())
+
+        assertEquals(legacyFingerprint, AppSettings(context).plainHttpFingerprint())
+        assertFalse(legacyPreferences.contains("http_fingerprint"))
+        assertEquals(legacyFingerprint, preferences.getString("http_fingerprint", null))
+        assertEquals(legacyFingerprint, AppSettings(context.reopen()).plainHttpFingerprint())
+    }
+
+    @Test
+    fun restoreCleanupRemovesBothIdentitiesAndRetainsOtherSettings() {
+        val previousTlsFingerprint = TlsIdentity(context).fingerprint
+        val legacyPreferences = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+        val legacyHttpFingerprint = UUID.randomUUID().toString()
+        val restoredHttpFingerprint = UUID.randomUUID().toString()
+        assertTrue(legacyPreferences.edit()
+            .putString("http_fingerprint", legacyHttpFingerprint)
+            .putString("unrelated", "keep").commit())
+        assertTrue(preferences.edit().putString("http_fingerprint", restoredHttpFingerprint).commit())
+
+        LocalSendBackupAgent.discardRestoredDeviceIdentity(context)
+
+        assertFalse(keyStoreFile.exists())
+        assertFalse(preferences.contains("key_store_password"))
+        assertFalse(preferences.contains("http_fingerprint"))
+        assertFalse(legacyPreferences.contains("http_fingerprint"))
+        assertEquals("keep", legacyPreferences.getString("unrelated", null))
+        val newHttpFingerprint = AppSettings(context).plainHttpFingerprint()
+        assertTrue(newHttpFingerprint != legacyHttpFingerprint && newHttpFingerprint != restoredHttpFingerprint)
+        assertTrue(TlsIdentity(context).fingerprint != previousTlsFingerprint)
     }
 
     private fun readIdentity(password: String): Pair<PrivateKey, X509Certificate> {
@@ -194,6 +245,7 @@ class TlsIdentityInstrumentedTest {
     ) : ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
         override fun getFilesDir(): File = directory
+        override fun getNoBackupFilesDir(): File = File(directory, "no_backup").apply { mkdirs() }
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             baseContext.getSharedPreferences("$namespace-$name", mode)
 

@@ -3,6 +3,7 @@ package io.github.mouse233.localsendkotlin
 import android.app.backup.BackupAgent
 import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
+import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import io.github.mouse233.localsendkotlin.security.TlsIdentity
@@ -25,15 +26,19 @@ class LocalSendBackupAgent : BackupAgent() {
 
     override fun onRestoreFinished() {
         try {
-            AppSettings(this).discardRestoredPlainHttpFingerprint()
-            TlsIdentity.discardRestoredIdentity(this)
+            discardRestoredDeviceIdentity(this)
         } catch (exception: Exception) {
             // Never fail the restore itself; at worst the old identity remains.
             Log.w(TAG, "Unable to discard the restored device identity", exception)
         }
     }
 
-    private companion object {
-        const val TAG = "LocalSendBackupAgent"
+    companion object {
+        internal fun discardRestoredDeviceIdentity(context: Context) {
+            AppSettings(context).discardRestoredPlainHttpFingerprint()
+            TlsIdentity.discardRestoredIdentity(context)
+        }
+
+        private const val TAG = "LocalSendBackupAgent"
     }
 }

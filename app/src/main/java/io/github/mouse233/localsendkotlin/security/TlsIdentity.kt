@@ -65,21 +65,22 @@ class TlsIdentity(context: Context) {
 
     private fun loadOrCreateKeyStore(): KeyStore {
         val file = File(appContext.filesDir, KEY_STORE_FILE)
-        val store = KeyStore.getInstance("PKCS12")
         if (file.exists()) {
             try {
-                FileInputStream(file).use { store.load(it, password) }
-                if (store.containsAlias(ALIAS)) return store
+                val existing = KeyStore.getInstance("PKCS12")
+                FileInputStream(file).use { existing.load(it, password) }
+                if (existing.getCertificate(ALIAS) is X509Certificate &&
+                    existing.getKey(ALIAS, password) is PrivateKey
+                ) return existing
+                Log.w(TAG, "The TLS identity is incomplete; generating a new one")
             } catch (exception: Exception) {
-                // For example a key store restored without its password. Failing here would
-                // crash every launch, so replace the unreadable identity with a new one, but
-                // keep the old file (outside backups) in case the failure was transient.
                 Log.w(TAG, "Unable to load the TLS identity; generating a new one", exception)
-                preserveUnreadableKeyStore(file)
             }
+            preserveUnreadableKeyStore(file)
         }
 
-        store.load(null, password)
+        // Some Android PKCS12 providers retain state from a failed load.
+        val store = KeyStore.getInstance("PKCS12").apply { load(null, password) }
         val generator = KeyPairGenerator.getInstance("RSA")
         generator.initialize(KEY_SIZE_BITS)
         val keyPair = generator.generateKeyPair()

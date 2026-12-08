@@ -44,9 +44,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Foreground implementation of LocalSend v2 UDP multicast discovery. */
-class DiscoveryManager(
+internal class DiscoveryManager(
     context: Context,
-    private val listener: DiscoveryListener
+    private val listener: DiscoveryListener,
+    verifiedHttpsFingerprints: VerifiedHttpsFingerprints
 ) {
 
     private val appContext = context.applicationContext
@@ -56,10 +57,14 @@ class DiscoveryManager(
     private val settings = AppSettings(appContext)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val devices = DiscoveredDevices(
-        httpsFavoriteFingerprints = {
-            settings.favoriteDevices().filter { it.protocol == "https" }.map { it.fingerprint }
-        },
-        onChanged = { snapshot -> mainHandler.post { listener.onDevicesChanged(snapshot) } }
+        verifiedHttpsFingerprints,
+        httpsFavoriteFingerprints = settings::httpsFavoriteFingerprints,
+        onChanged = { snapshot ->
+            val scope = runScope
+            mainHandler.post {
+                if (scope != null && runScope === scope && scope.isOpen) listener.onDevicesChanged(snapshot)
+            }
+        }
     )
     private val running = AtomicBoolean(false)
     private val httpClient = OkHttpClient.Builder()
@@ -305,7 +310,8 @@ class DiscoveryManager(
     }
 
     private fun sendRegisterRequest(device: DeviceInfo, address: String): Boolean {
-        val result = postRegistration(address, device.port, device.protocol, device.fingerprint) ?: return false
+        val expectedFingerprint = device.fingerprint.takeIf { device.protocol == "https" }
+        val result = postRegistration(address, device.port, device.protocol, expectedFingerprint) ?: return false
         // The verified address can replace any HTTP entry removed during registration.
         if (result.peerFingerprint != null) registerDevice(device, address)
         return true
@@ -491,8 +497,6 @@ class DiscoveryManager(
         if (!accepted) Log.w(TAG, "Ignoring plain-HTTP announcement from $address that claims a known HTTPS identity")
         return accepted
     }
-
-    internal fun isDowngrade(device: RemoteDevice): Boolean = devices.isDowngrade(device)
 
     private fun isCompatible(device: DeviceInfo): Boolean =
         device.version.substringBefore('.') == LocalSendProtocol.VERSION.substringBefore('.') &&

@@ -18,11 +18,13 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import io.github.mouse233.localsendkotlin.MainActivity
 import io.github.mouse233.localsendkotlin.R
+import io.github.mouse233.localsendkotlin.discovery.DiscoveryLifecycle
 import io.github.mouse233.localsendkotlin.discovery.DiscoveryListener
 import io.github.mouse233.localsendkotlin.discovery.DiscoveryManager
 import io.github.mouse233.localsendkotlin.discovery.LocalIdentity
 import io.github.mouse233.localsendkotlin.discovery.ManualDeviceConnector
 import io.github.mouse233.localsendkotlin.discovery.ManualEndpoint
+import io.github.mouse233.localsendkotlin.discovery.VerifiedHttpsFingerprints
 import io.github.mouse233.localsendkotlin.history.ReceiveHistoryStore
 import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
@@ -73,7 +75,8 @@ class TransferService : Service(), DiscoveryListener {
     private val listenerLock = Any()
     private val listeners = LinkedHashSet<Listener>()
     private val mainHandler = Handler(Looper.getMainLooper())
-    @Volatile private var discoveryManager: DiscoveryManager? = null
+    private val discoveryLifecycle = DiscoveryLifecycle(discoveryWorker, DiscoveryManager::stop)
+    private val discoveryManager get() = discoveryLifecycle.current
     private lateinit var uploadClient: UploadClient
     private lateinit var receiveHistory: ReceiveHistoryStore
     private lateinit var settings: AppSettings
@@ -111,7 +114,7 @@ class TransferService : Service(), DiscoveryListener {
         startForeground(NOTIFICATION_ID, baseNotification())
         settings = AppSettings(this)
         uploadClient = UploadClient(this, LocalIdentity(this)) { device ->
-            discoveryManager?.isDowngrade(device) == true
+            verifiedHttpsFingerprints.isDowngrade(device, settings::httpsFavoriteFingerprints)
         }
         receiveHistory = ReceiveHistoryStore(this)
         restartNetwork()
@@ -185,12 +188,10 @@ class TransferService : Service(), DiscoveryListener {
 
     private fun restartNetwork() {
         if (serviceDestroyed) return
-        networkExecutor.execute {
-            discoveryManager?.stop()
-            if (serviceDestroyed) return@execute
-            val manager = DiscoveryManager(this, this)
-            discoveryManager = manager
+        discoveryLifecycle.restart {
+            val manager = DiscoveryManager(this, this, verifiedHttpsFingerprints)
             if (settings.serverEnabled()) manager.start() else onDevicesChanged(emptyList())
+            manager
         }
     }
 
@@ -395,15 +396,22 @@ class TransferService : Service(), DiscoveryListener {
     fun cancelIncomingFile(sessionId: String, fileId: String): Boolean = discoveryManager?.cancelIncomingFile(sessionId, fileId) == true
 
     override fun onDevicesChanged(devices: List<RemoteDevice>) {
+        if (serviceDestroyed) return
         currentDevices = devices
         notifyListeners { it.onDevicesChanged(devices) }
     }
-    override fun onDiscoveryError(message: String) = notifyListeners { it.onDiscoveryError(message) }
+    override fun onDiscoveryError(message: String) {
+        if (!serviceDestroyed) notifyListeners { it.onDiscoveryError(message) }
+    }
 
     override fun onIncomingTransferRequest(
         request: IncomingTransferManager.PrepareUploadRequest,
         decide: (IncomingReceiveOptions?) -> Unit
     ) {
+        if (serviceDestroyed) {
+            decide(null)
+            return
+        }
         // A message must reach the foreground UI even when automatic file
         // saving is enabled; otherwise it would be acknowledged and silently
         // disappear because it has no file session to display.
@@ -439,6 +447,7 @@ class TransferService : Service(), DiscoveryListener {
     }
 
     override fun onIncomingSessionPrepared(sessionId: String, request: IncomingTransferManager.PrepareUploadRequest) {
+        if (serviceDestroyed) return
         val sequence = sessionSequence.incrementAndGet()
         val startedAtMillis = System.currentTimeMillis()
         beginScreenAwakeSession(sessionId)
@@ -456,7 +465,7 @@ class TransferService : Service(), DiscoveryListener {
     }
 
     override fun onFileReceiveProgress(sessionId: String, fileId: String, fileName: String, received: Long, total: Long) {
-        if (cancellationRequested) return
+        if (serviceDestroyed || cancellationRequested) return
         val state = synchronized(incomingFiles) {
             val files = incomingFiles[sessionId] ?: return
             val previous = files[fileId]?.takeIf { it.isActive } ?: return
@@ -474,6 +483,7 @@ class TransferService : Service(), DiscoveryListener {
     }
 
     override fun onFileReceiveCancelled(sessionId: String, fileId: String, fileName: String, sessionComplete: Boolean) {
+        if (serviceDestroyed) return
         val state = synchronized(incomingFiles) {
             val files = incomingFiles[sessionId] ?: return
             val previous = files[fileId] ?: return
@@ -491,7 +501,7 @@ class TransferService : Service(), DiscoveryListener {
     }
 
     override fun onFileReceived(sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean, senderAlias: String) {
-        if (cancellationRequested) return
+        if (serviceDestroyed || cancellationRequested) return
         synchronized(incomingFiles) {
             incomingFiles[sessionId]?.get(fileId)?.let { incomingFiles[sessionId]?.set(fileId, it.copy(receivedBytes = it.totalBytes, status = ActiveTransferFile.Status.COMPLETED)) }
         }
@@ -651,13 +661,13 @@ class TransferService : Service(), DiscoveryListener {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        discoveryLifecycle.close()
         uploadClient.close()
         TransferServiceState.markRunning(false)
         resolveIncoming(false)
         endAllScreenAwakeSessions()
         cancellationExecutor.shutdownNow()
         networkExecutor.shutdownNow()
-        discoveryManager?.stop()
         clearTransferHistory()
         if (::receiveHistory.isInitialized) receiveHistory.close()
         stopForegroundAndRemoveNotification()
@@ -858,6 +868,9 @@ class TransferService : Service(), DiscoveryListener {
         private const val PROGRESS_INTERVAL_MS = 200L
         private const val METRICS_MIN_SAMPLE_MS = 500L
         private const val CANCEL_SHUTDOWN_DELAY_MS = 1500L
+        // Same worker across service instances so the old listener releases the port before the next bind.
+        private val discoveryWorker = Executors.newSingleThreadExecutor()
+        private val verifiedHttpsFingerprints = VerifiedHttpsFingerprints()
     }
 
     private val progressLock = Any()

@@ -9,7 +9,8 @@ import org.junit.Test
 class DiscoveredDevicesTest {
     private val fingerprint = "AB".repeat(32)
     private var published = emptyList<RemoteDevice>()
-    private val devices = DiscoveredDevices(httpsFavoriteFingerprints = { emptyList() }) { published = it }
+    private val verified = VerifiedHttpsFingerprints()
+    private val devices = DiscoveredDevices(verified, httpsFavoriteFingerprints = { emptyList() }) { published = it }
 
     @Test
     fun verifyingHttpsRemovesPreviouslyPublishedHttpClaimsAndRejectsStaleSelections() {
@@ -36,6 +37,18 @@ class DiscoveredDevicesTest {
         assertTrue(devices.register(device("https", fingerprint)))
         assertTrue(devices.register(device("http", fingerprint)))
         assertEquals(listOf(device("http", fingerprint)), published)
+    }
+
+    @Test
+    fun aReplacementDiscoveryKeepsVerifiedIdentitiesAndStartsWithAnEmptyList() {
+        val http = device("http", fingerprint)
+        devices.markVerifiedHttps(fingerprint)
+        assertTrue(devices.register(device("https", fingerprint)))
+
+        val replacement = DiscoveredDevices(verified, httpsFavoriteFingerprints = { emptyList() }) {}
+        assertTrue(replacement.isEmpty())
+        assertTrue(replacement.isDowngrade(http))
+        assertFalse(replacement.register(http))
     }
 
     private fun device(protocol: String, fingerprint: String) =
