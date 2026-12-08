@@ -53,6 +53,7 @@ class TransferService : Service(), DiscoveryListener {
         fun onFileReceiveProgress(file: ActiveTransferFile)
         fun onFileSendProgress(file: ActiveTransferFile)
         fun onFileReceiveCancelled(file: ActiveTransferFile, sessionComplete: Boolean)
+        fun onFileReceiveFailed(file: ActiveTransferFile)
         fun onFileReceived(sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean)
         fun onIncomingSessionCompleted(sessionId: String)
         fun onOutgoingSessionCompleted(sessionId: String)
@@ -483,17 +484,36 @@ class TransferService : Service(), DiscoveryListener {
     }
 
     override fun onFileReceiveCancelled(sessionId: String, fileId: String, fileName: String, sessionComplete: Boolean) {
+        onIncomingFileStopped(sessionId, fileId, fileName, sessionComplete, ActiveTransferFile.Status.CANCELLED)
+    }
+
+    override fun onFileReceiveFailed(sessionId: String, fileId: String, fileName: String, sessionComplete: Boolean) {
+        onIncomingFileStopped(sessionId, fileId, fileName, sessionComplete, ActiveTransferFile.Status.FAILED)
+    }
+
+    private fun onIncomingFileStopped(
+        sessionId: String,
+        fileId: String,
+        fileName: String,
+        sessionComplete: Boolean,
+        status: ActiveTransferFile.Status
+    ) {
         if (serviceDestroyed) return
         val state = synchronized(incomingFiles) {
             val files = incomingFiles[sessionId] ?: return
             val previous = files[fileId] ?: return
-            previous.copy(status = ActiveTransferFile.Status.CANCELLED).also { files[fileId] = it }
+            previous.copy(status = status).also { files[fileId] = it }
         }
-        lastTransferMessage = text(R.string.download_cancelled, fileName)
-        notifyListeners { it.onFileReceiveCancelled(state, sessionComplete) }
+        if (status == ActiveTransferFile.Status.FAILED) {
+            lastTransferMessage = text(R.string.download_failed, fileName)
+            notifyListeners { it.onFileReceiveFailed(state) }
+        } else {
+            lastTransferMessage = text(R.string.download_cancelled, fileName)
+            notifyListeners { it.onFileReceiveCancelled(state, sessionComplete) }
+        }
         if (sessionComplete) {
             endScreenAwakeSession(sessionId)
-            finishIncomingSession(sessionId, ActiveTransferFile.Status.CANCELLED)
+            finishIncomingSession(sessionId, status)
             resetProgressDispatch()
             notifyListeners { it.onIncomingSessionCompleted(sessionId) }
             if (!cancellationRequested) clearTransferNotification()

@@ -38,6 +38,7 @@ class IncomingTransferManager internal constructor(
     private val onTransferCancelRequested: (DeviceInfo, String, String) -> Unit,
     private val onFileProgress: (String, String, String, Long, Long) -> Unit,
     private val onFileReceiveCancelled: (String, String, String, Boolean) -> Unit,
+    private val onFileReceiveFailed: (String, String, String, Boolean) -> Unit,
     private val onFileReceived: (sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean, senderAlias: String) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis
 ) {
@@ -48,6 +49,7 @@ class IncomingTransferManager internal constructor(
         onTransferCancelRequested: (DeviceInfo, String, String) -> Unit,
         onFileProgress: (String, String, String, Long, Long) -> Unit,
         onFileReceiveCancelled: (String, String, String, Boolean) -> Unit,
+        onFileReceiveFailed: (String, String, String, Boolean) -> Unit,
         onFileReceived: (sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean, senderAlias: String) -> Unit
     ) : this(
         StoreSinkFactory(IncomingFileStore(context)),
@@ -57,6 +59,7 @@ class IncomingTransferManager internal constructor(
         onTransferCancelRequested,
         onFileProgress,
         onFileReceiveCancelled,
+        onFileReceiveFailed,
         onFileReceived
     )
 
@@ -143,8 +146,10 @@ class IncomingTransferManager internal constructor(
             val session = sessions[sessionId]
                 ?: return if (cancelledSessions.remove(sessionId) != null) WriteResult.CANCELLED else WriteResult.REJECTED
             val target = session.files[fileId] ?: return WriteResult.REJECTED
-            if (target.token != token || contentLength != null && contentLength != target.file.size) return WriteResult.REJECTED
-            if (target.state != TargetState.WAITING) return WriteResult.REJECTED
+            if (target.token != token || target.state != TargetState.WAITING) return WriteResult.REJECTED
+            if (contentLength != null && contentLength != target.file.size) {
+                return failTarget(sessionId, session, target)
+            }
             target.state = TargetState.WRITING
             session.lastActivityMillis = clock()
             session to target
@@ -155,7 +160,7 @@ class IncomingTransferManager internal constructor(
             synchronized(stateLock) {
                 session.lastActivityMillis = clock()
                 if (target.state == TargetState.WRITING) {
-                    target.state = TargetState.WAITING // The sender may retry a rejected upload.
+                    target.state = TargetState.WAITING
                 }
             }
         }
@@ -190,7 +195,7 @@ class IncomingTransferManager internal constructor(
                         if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
                         val count = source.read(buffer)
                         if (count < 0) break
-                        if (received + count > target.file.size) return WriteResult.REJECTED
+                        if (received + count > target.file.size) return failTarget(sessionId, session, target)
                         output.write(buffer, 0, count)
                         digest.update(buffer, 0, count)
                         received += count
@@ -209,11 +214,11 @@ class IncomingTransferManager internal constructor(
                         reportProgress(sessionId, fileId, target, received)
                     }
                 }
-                if (received != target.file.size) return WriteResult.REJECTED
+                if (received != target.file.size) return failTarget(sessionId, session, target)
             }
             if (verifyChecksums() && target.file.sha256 != null &&
                 !target.file.sha256.equals(digest.digest().joinToString("") { "%02x".format(it) }, ignoreCase = true)
-            ) return WriteResult.REJECTED
+            ) return failTarget(sessionId, session, target)
             if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
             sink.complete()
             synchronized(stateLock) {
@@ -314,6 +319,15 @@ class IncomingTransferManager internal constructor(
         return true
     }
 
+    /** The token was valid, but this file's size or checksum did not match the offer. */
+    private fun failTarget(sessionId: String, session: Session, target: Target): WriteResult =
+        synchronized(stateLock) {
+            if (target.state == TargetState.CANCELLED) return WriteResult.CANCELLED
+            target.state = TargetState.FAILED
+            onFileReceiveFailed(sessionId, target.file.id, target.file.fileName, finishIfDone(sessionId, session))
+            WriteResult.REJECTED
+        }
+
     private fun finishIfDone(sessionId: String, session: Session): Boolean {
         if (!session.files.values.all { it.state.isTerminal }) return false
         sessions.remove(sessionId)
@@ -362,7 +376,7 @@ class IncomingTransferManager internal constructor(
     }
 
     private enum class TargetState(val isTerminal: Boolean) {
-        WAITING(false), WRITING(false), COMPLETED(true), CANCELLED(true)
+        WAITING(false), WRITING(false), COMPLETED(true), CANCELLED(true), FAILED(true)
     }
 
     /** Production storage: shared Downloads, the chosen SAF directory, or the gallery. */

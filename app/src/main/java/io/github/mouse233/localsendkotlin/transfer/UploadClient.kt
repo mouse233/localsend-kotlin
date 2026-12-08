@@ -166,6 +166,8 @@ class UploadClient(
     }
 
     private fun fail(transfer: PendingTransfer, exception: Exception) = finish(transfer) {
+        // Other files may still be waiting on the receiver after one upload failed.
+        transfer.peerSessionId?.let { cancelPeer(transfer.device, it) }
         transfer.listener.onError(uploadErrorResource(exception)?.let { text(it) }
             ?: exception.message ?: text(R.string.upload_failed))
     }
@@ -174,6 +176,7 @@ class UploadClient(
         try {
             cancelExecutor.execute {
                 try {
+                    if (isProtocolDowngrade(device)) return@execute
                     val request = Request.Builder()
                         .url(url(device, LocalSendProtocol.CANCEL_PATH).newBuilder().addQueryParameter("sessionId", sessionId).build())
                         .post(ByteArray(0).toRequestBody())

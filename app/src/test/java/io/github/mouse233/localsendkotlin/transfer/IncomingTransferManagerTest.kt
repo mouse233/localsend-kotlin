@@ -21,7 +21,7 @@ import org.junit.Test
 
 /** Session bookkeeping of the receiver, driven without Android storage. */
 class IncomingTransferManagerTest {
-    private data class CancelEvent(val sessionId: String, val fileId: String, val sessionComplete: Boolean)
+    private data class FileEvent(val sessionId: String, val fileId: String, val sessionComplete: Boolean)
 
     private class FakeSink(private val publish: () -> Unit) : IncomingFileSink {
         val output = ByteArrayOutputStream()
@@ -36,8 +36,10 @@ class IncomingTransferManagerTest {
         override fun complete() = publish()
     }
 
+    private var verifyChecksums = false
+    private val failureEvents = CopyOnWriteArrayList<FileEvent>()
     private val now = AtomicLong(1_000L)
-    private val cancelEvents = CopyOnWriteArrayList<CancelEvent>()
+    private val cancelEvents = CopyOnWriteArrayList<FileEvent>()
     private val createdSinks = CopyOnWriteArrayList<FakeSink>()
     private lateinit var manager: IncomingTransferManager
     private var publishFile: () -> Unit = { error("No upload publishes a file in this test") }
@@ -49,13 +51,16 @@ class IncomingTransferManagerTest {
     fun setUp() {
         manager = IncomingTransferManager(
             sinks = IncomingFileSinkFactory { _, _, _ -> FakeSink(publishFile).also { createdSinks += it } },
-            verifyChecksums = { false },
+            verifyChecksums = { verifyChecksums },
             onTransferRequested = { request, decide -> requestDecision(request, decide) },
             onSessionPrepared = { id, _ -> preparedSessions += id },
             onTransferCancelRequested = { _, _, _ -> },
             onFileProgress = { _, _, _, _, _ -> },
             onFileReceiveCancelled = { sessionId, fileId, _, sessionComplete ->
-                cancelEvents += CancelEvent(sessionId, fileId, sessionComplete)
+                cancelEvents += FileEvent(sessionId, fileId, sessionComplete)
+            },
+            onFileReceiveFailed = { sessionId, fileId, _, sessionComplete ->
+                failureEvents += FileEvent(sessionId, fileId, sessionComplete)
             },
             onFileReceived = { _, _, _, _, _ -> },
             clock = now::get
@@ -80,7 +85,7 @@ class IncomingTransferManagerTest {
         assertEquals(IncomingTransferManager.WriteResult.CANCELLED, writePartial(prepared, "a"))
         manager.cancel(prepared.sessionId)
 
-        assertEquals(listOf(CancelEvent(prepared.sessionId, "a", true)), cancelEvents)
+        assertEquals(listOf(FileEvent(prepared.sessionId, "a", true)), cancelEvents)
         assertTrue(createdSinks.single().discarded)
     }
 
@@ -92,8 +97,8 @@ class IncomingTransferManagerTest {
 
         assertEquals(
             listOf(
-                CancelEvent(prepared.sessionId, "a", false),
-                CancelEvent(prepared.sessionId, "b", true)
+                FileEvent(prepared.sessionId, "a", false),
+                FileEvent(prepared.sessionId, "b", true)
             ),
             cancelEvents
         )
@@ -110,8 +115,8 @@ class IncomingTransferManagerTest {
 
         assertEquals(
             listOf(
-                CancelEvent(prepared.sessionId, "a", false),
-                CancelEvent(prepared.sessionId, "b", true)
+                FileEvent(prepared.sessionId, "a", false),
+                FileEvent(prepared.sessionId, "b", true)
             ),
             cancelEvents
         )
@@ -181,13 +186,15 @@ class IncomingTransferManagerTest {
             }
 
             assertTrue(publishing.await(5, TimeUnit.SECONDS))
+            assertEquals(IncomingTransferManager.WriteResult.REJECTED, writePartial(prepared, "a"))
+            assertTrue(failureEvents.isEmpty())
             assertTrue(manager.cancelFile(prepared.sessionId, "a"))
             assertFalse(createdSinks.single().discarded)
             finishPublishing.countDown()
 
             assertEquals(IncomingTransferManager.WriteResult.CANCELLED, write.get(5, TimeUnit.SECONDS))
             assertTrue(createdSinks.single().discarded)
-            assertEquals(listOf(CancelEvent(prepared.sessionId, "a", true)), cancelEvents)
+            assertEquals(listOf(FileEvent(prepared.sessionId, "a", true)), cancelEvents)
         } finally {
             finishPublishing.countDown()
             worker.shutdownNow()
@@ -248,6 +255,44 @@ class IncomingTransferManagerTest {
             finishSelection.countDown()
             worker.shutdownNow()
         }
+    }
+
+    @Test
+    fun checksumMismatchFailsTheLastFileAndEndsTheSessionImmediately() {
+        verifyChecksums = true
+        val request = request("a")
+        val file = request.files.getValue("a").copy(sha256 = "00".repeat(32))
+        val prepared = requireNotNull(manager.prepare(request.copy(files = mapOf("a" to file)), "192.0.2.10"))
+        val result = manager.write(
+            prepared.sessionId, "a", prepared.files.getValue("a"),
+            ByteArrayInputStream(ByteArray(FILE_SIZE.toInt())), FILE_SIZE, isChunked = false
+        )
+
+        assertEquals(IncomingTransferManager.WriteResult.REJECTED, result)
+        assertTrue(createdSinks.single().discarded)
+        assertEquals(listOf(FileEvent(prepared.sessionId, "a", true)), failureEvents)
+        manager.cancel(prepared.sessionId)
+        assertTrue(cancelEvents.isEmpty())
+    }
+
+    @Test
+    fun wrongLengthOnlyFailsTheFileWhenTheTokenIsValid() {
+        val prepared = prepare("a", "b")
+        assertEquals(IncomingTransferManager.WriteResult.REJECTED, manager.write(
+            prepared.sessionId, "a", "invalid-token",
+            ByteArrayInputStream(ByteArray(0)), 0L, isChunked = false
+        ))
+        assertTrue(failureEvents.isEmpty())
+
+        assertEquals(IncomingTransferManager.WriteResult.REJECTED, manager.write(
+            prepared.sessionId, "a", prepared.files.getValue("a"),
+            ByteArrayInputStream(ByteArray(0)), 0L, isChunked = false
+        ))
+        assertEquals(listOf(FileEvent(prepared.sessionId, "a", false)), failureEvents)
+        assertTrue(createdSinks.isEmpty())
+
+        manager.cancel(prepared.sessionId)
+        assertEquals(listOf(FileEvent(prepared.sessionId, "b", true)), cancelEvents)
     }
 
     private fun prepare(vararg fileIds: String): IncomingTransferManager.PrepareUploadResponse =

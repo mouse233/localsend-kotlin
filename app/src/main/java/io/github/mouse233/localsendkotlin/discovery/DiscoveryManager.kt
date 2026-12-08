@@ -167,6 +167,9 @@ internal class DiscoveryManager(
                 onFileReceiveCancelled = { sessionId, fileId, fileName, sessionComplete ->
                     mainHandler.post { listener.onFileReceiveCancelled(sessionId, fileId, fileName, sessionComplete) }
                 },
+                onFileReceiveFailed = { sessionId, fileId, fileName, sessionComplete ->
+                    mainHandler.post { listener.onFileReceiveFailed(sessionId, fileId, fileName, sessionComplete) }
+                },
                 onFileReceived = { sessionId, fileId, file, sessionComplete, senderAlias ->
                     mainHandler.post { listener.onFileReceived(sessionId, fileId, file, sessionComplete, senderAlias) }
                 }
