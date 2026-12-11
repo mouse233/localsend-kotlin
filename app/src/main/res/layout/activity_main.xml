@@ -179,6 +179,22 @@
             android:padding="4dp"
             android:src="@drawable/ic_favorite"
             android:tint="@color/brand_primary" />
+
+        <ImageButton
+            android:id="@+id/send_mode_button"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="-8dp"
+            android:background="@drawable/action_button_ripple"
+            android:contentDescription="@string/send_mode"
+            android:padding="4dp"
+            android:src="@drawable/ic_send_mode"
+            android:tint="@color/brand_primary" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
     </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView

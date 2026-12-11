@@ -1,7 +1,7 @@
 LocalSend Kotlin is a lightweight, unofficial Android client for sending files and text to nearby devices with LocalSend. Transfers work over your local network.
 
 - Send and receive files, folders, photos, videos, and text. Share directly from other Android apps.
-- Queue multiple files, track progress in the Transfer center, and cancel transfers.
+- Queue multiple files, send to single or multiple recipients, track progress, and open, share, or re-queue completed files in the Transfer center.
 - Save favorite devices and review received files in History.
 - Use HTTPS, optional PIN protection, and file integrity checks.
 - Choose English or Simplified Chinese, dark mode, and a theme color.

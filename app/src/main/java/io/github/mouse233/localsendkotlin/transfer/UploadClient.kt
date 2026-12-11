@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import androidx.annotation.StringRes
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.google.gson.Gson
 import io.github.mouse233.localsendkotlin.discovery.LocalIdentity
@@ -34,6 +35,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.atomic.AtomicInteger
 
 class UploadClient(
     context: Context,
@@ -48,15 +50,34 @@ class UploadClient(
     private val gson = Gson()
     private val preparationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uploadExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val batchUploadExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_RECIPIENT_UPLOADS)
+    private val checksumExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_CHECKSUM_WORKERS)
     private val cancelExecutor: ExecutorService = Executors.newCachedThreadPool()
     private val pendingTransfers = ConcurrentHashMap<String, PendingTransfer>()
+    private val checksumLock = Any()
+    private val checksumCache = object : LinkedHashMap<ChecksumKey, ChecksumEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ChecksumKey, ChecksumEntry>): Boolean {
+            return size > MAX_CACHED_CHECKSUMS &&
+                eldest.value.latch.count == 0L &&
+                eldest.value.waiters.get() == 0
+        }
+    }
+    @Volatile private var closed = false
+    internal val checksumComputationCount = AtomicInteger(0)
+    private val pinPromptLock = Any()
     @Volatile private var currentTransfer: PendingTransfer? = null
 
     fun send(uri: Uri, device: RemoteDevice, listener: Listener) = send(listOf(uri), device, null, listener)
 
     fun send(uris: List<Uri>, device: RemoteDevice, listener: Listener) = send(uris, device, null, listener)
 
-    fun send(uris: List<Uri>, device: RemoteDevice, messageText: String?, listener: Listener) {
+    fun send(
+        uris: List<Uri>,
+        device: RemoteDevice,
+        messageText: String?,
+        listener: Listener,
+        concurrent: Boolean = false
+    ) {
         val transfer = PendingTransfer("preparing-${UUID.randomUUID()}", device, listener)
         pendingTransfers[transfer.id] = transfer
         preparationExecutor.execute {
@@ -65,13 +86,14 @@ class UploadClient(
                 transfer.report { listener.onStatus(text(R.string.upload_preparing_files, uris.size)) }
                 val files = uris.mapIndexed { index, uri ->
                     transfer.report { listener.onStatus(text(R.string.upload_preparing_file, index + 1, uris.size)) }
-                    val file = readFile(uri, messageText.takeIf { uris.size == 1 })
-                    file.copy(id = UUID.randomUUID().toString())
+                    val localFile = readFile(uri, messageText.takeIf { uris.size == 1 })
+                    localFile.copy(info = localFile.info.copy(id = UUID.randomUUID().toString()))
                 }
                 synchronized(transfer) {
                     transfer.checkCancelled()
-                    listener.onPreparationStarted(transfer.id, files.map { it.toQueueFile() })
-                    uploadExecutor.execute { sendPrepared(transfer, files) }
+                    listener.onPreparationStarted(transfer.id, files.map { it.info.toQueueFile() })
+                    val executor = if (concurrent) batchUploadExecutor else uploadExecutor
+                    executor.execute { sendPrepared(transfer, files) }
                 }
             } catch (exception: Exception) {
                 fail(transfer, exception)
@@ -79,7 +101,10 @@ class UploadClient(
         }
     }
 
-    private fun sendPrepared(transfer: PendingTransfer, filesWithoutChecksums: List<FileInfo>) {
+    private fun sendPrepared(
+        transfer: PendingTransfer,
+        filesWithoutChecksums: List<PreparedLocalFile>
+    ) {
         val device = transfer.device
         val listener = transfer.listener
         try {
@@ -89,14 +114,18 @@ class UploadClient(
                 listener.onStarted(filesWithoutChecksums.size)
             }
             val files = if (settings.createChecksums()) {
-                filesWithoutChecksums.mapIndexed { index, file ->
+                filesWithoutChecksums.mapIndexed { index, localFile ->
                     transfer.report { listener.onChecksumProgress(transfer.id, index + 1, filesWithoutChecksums.size) }
-                    file.copy(sha256 = sha256(file.uri) { transfer.cancelled })
+                    val digest = acquireOrComputeSha256(localFile) { transfer.cancelled }
+                    localFile.info.copy(sha256 = digest)
                 }
             } else {
-                filesWithoutChecksums
+                filesWithoutChecksums.map { it.info }
             }
-            transfer.report { listener.onStatus(text(R.string.upload_requesting_receiver, device.alias)) }
+            transfer.report {
+                listener.onAwaitingResponse(transfer.id)
+                listener.onStatus(text(R.string.upload_requesting_receiver, device.alias))
+            }
             val prepareResult = prepareWithPin(transfer, files)
             if (prepareResult is PrepareResult.NoTransfer) {
                 finish(transfer) { listener.onCompleted(files.map { it.fileName }) }
@@ -144,9 +173,15 @@ class UploadClient(
     fun cancelAll() = pendingTransfers.values.toList().forEach { cancelTransfer(it) }
 
     fun close() {
+        closed = true
         cancelAll()
+        synchronized(checksumLock) {
+            checksumCache.clear()
+        }
         preparationExecutor.shutdownNow()
         uploadExecutor.shutdownNow()
+        batchUploadExecutor.shutdownNow()
+        checksumExecutor.shutdownNow()
         cancelExecutor.shutdown()
     }
 
@@ -221,6 +256,7 @@ class UploadClient(
         // so this response must not use the short read timeout of data requests.
         return transfer.execute(request, readTimeoutSeconds = PREPARE_RESPONSE_TIMEOUT_SECONDS) { response ->
             if (response.code == 401) return@execute PrepareResult.PinRequired
+            if (response.code == 403) throw IllegalStateException(text(R.string.send_status_rejected))
             if (response.code == 429) throw IllegalStateException(text(R.string.pin_too_many_attempts))
             if (response.code == 204) return@execute PrepareResult.NoTransfer
             if (!response.isSuccessful) throw IllegalStateException(text(R.string.upload_request_rejected, response.code))
@@ -231,7 +267,8 @@ class UploadClient(
         }
     }
 
-    private fun awaitPin(transfer: PendingTransfer, attempt: Int): String? {
+    private fun awaitPin(transfer: PendingTransfer, attempt: Int): String? = synchronized(pinPromptLock) {
+        if (transfer.cancelled) return@synchronized null
         val latch = CountDownLatch(1)
         val enteredPin = java.util.concurrent.atomic.AtomicReference<String?>()
         transfer.report {
@@ -244,7 +281,7 @@ class UploadClient(
         while (!transfer.cancelled && System.currentTimeMillis() < deadline) {
             if (latch.await(PIN_WAIT_POLL_MS, MILLISECONDS)) break
         }
-        return if (transfer.cancelled) null else enteredPin.get()
+        if (transfer.cancelled) null else enteredPin.get()
     }
 
     private fun upload(transfer: PendingTransfer, sessionId: String, file: FileInfo, token: String, onProgress: (Long) -> Unit) {
@@ -264,8 +301,12 @@ class UploadClient(
     }
 
     private fun client(device: RemoteDevice): OkHttpClient = if (device.protocol == "http") httpClient else identity.tlsIdentity.createSslContext(device.fingerprint).let { context ->
-        OkHttpClient.Builder().sslSocketFactory(context.socketFactory, identity.tlsIdentity.trustManagerFor(device.fingerprint))
-            .hostnameVerifier { _, _ -> true }.connectTimeout(8, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        httpClient.newBuilder()
+            .sslSocketFactory(context.socketFactory, identity.tlsIdentity.trustManagerFor(device.fingerprint))
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
     }
 
     private fun url(device: RemoteDevice, path: String): HttpUrl {
@@ -274,17 +315,80 @@ class UploadClient(
         return "${device.protocol}://$formattedHost:${device.port}$path".toHttpUrl()
     }
 
-    private fun readFile(uri: Uri, preview: String? = null): FileInfo {
+    private fun readFile(uri: Uri, preview: String? = null): PreparedLocalFile {
         var name = "shared-file"
         var size = -1L
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) { name = cursor.getString(0) ?: name; size = cursor.getLong(1) }
         }
         if (size < 0) throw IllegalArgumentException(text(R.string.upload_unknown_file_size))
-        return FileInfo("", uri, name, size, resolver.getType(uri) ?: "application/octet-stream", null, preview)
+        val lastModified = runCatching {
+            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
+        }.getOrNull() ?: -1L
+        val info = FileInfo("", uri, name, size, resolver.getType(uri) ?: "application/octet-stream", null, preview)
+        return PreparedLocalFile(info, lastModified)
+    }
+
+    private fun acquireOrComputeSha256(localFile: PreparedLocalFile, shouldCancel: () -> Boolean): String {
+        val file = localFile.info
+        val key = ChecksumKey(file.uri.toString(), file.size, localFile.lastModified)
+        var entryToCompute: ChecksumEntry? = null
+        val entry = synchronized(checksumLock) {
+            val existing = checksumCache[key]
+            val reusable = existing?.takeIf { it.error == null && (!closed) }
+            if (reusable != null) {
+                reusable.waiters.incrementAndGet()
+                reusable
+            } else {
+                ChecksumEntry().also { created ->
+                    created.waiters.incrementAndGet()
+                    checksumCache[key] = created
+                    entryToCompute = created
+                }
+            }
+        }
+        entryToCompute?.let { created ->
+            try {
+                checksumExecutor.execute {
+                    try {
+                        created.hash = sha256(file.uri) { closed || created.waiters.get() <= 0 }
+                    } catch (exception: Exception) {
+                        created.error = exception
+                    } finally {
+                        created.latch.countDown()
+                        if (created.hash == null) {
+                            synchronized(checksumLock) {
+                                if (checksumCache[key] === created) checksumCache.remove(key)
+                            }
+                        }
+                    }
+                }
+            } catch (rejected: RejectedExecutionException) {
+                created.error = IOException(text(R.string.upload_cancelled), rejected)
+                created.latch.countDown()
+            }
+        }
+        try {
+            while (!entry.latch.await(CHECKSUM_WAIT_POLL_MS, MILLISECONDS)) {
+                if (shouldCancel()) throw IOException(text(R.string.upload_cancelled))
+            }
+            if (shouldCancel()) throw IOException(text(R.string.upload_cancelled))
+            entry.error?.let { throw it }
+            return entry.hash ?: throw IOException(text(R.string.upload_cancelled))
+        } finally {
+            val remaining = entry.waiters.decrementAndGet()
+            if (localFile.lastModified < 0L && remaining == 0 && entry.latch.count == 0L && !PendingSendRepository.contains(file.uri)) {
+                synchronized(checksumLock) {
+                    if (checksumCache[key] === entry) checksumCache.remove(key)
+                }
+            }
+        }
     }
 
     private fun sha256(uri: Uri, shouldCancel: () -> Boolean): String {
+        checksumComputationCount.incrementAndGet()
         val digest = MessageDigest.getInstance("SHA-256")
         resolver.openInputStream(uri)?.use { input ->
             val buffer = ByteArray(BUFFER_SIZE)
@@ -304,6 +408,7 @@ class UploadClient(
         fun onPinRequired(device: RemoteDevice, attempt: Int, reply: (String?) -> Unit)
         fun onPreparationStarted(sessionId: String, files: List<QueueFile>)
         fun onChecksumProgress(sessionId: String, current: Int, total: Int)
+        fun onAwaitingResponse(sessionId: String) = Unit
         fun onSessionPrepared(preparationSessionId: String, sessionId: String, files: List<QueueFile>)
         fun onProgress(sessionId: String, fileId: String, fileName: String, fileIndex: Int, fileCount: Int, sent: Long, total: Long, totalSent: Long, totalBytes: Long)
         fun onFileCompleted(sessionId: String, fileId: String)
@@ -347,7 +452,22 @@ class UploadClient(
 
         fun cancelFromPeer(): Boolean = cancelTransfer(this, notifyPeer = false)
     }
-    data class QueueFile(val id: String, val fileName: String, val size: Long)
+    private data class ChecksumKey(val uri: String, val size: Long, val lastModified: Long)
+    private class ChecksumEntry {
+        val latch = CountDownLatch(1)
+        val waiters = AtomicInteger(0)
+        @Volatile var hash: String? = null
+        @Volatile var error: Exception? = null
+    }
+    private data class PreparedLocalFile(val info: FileInfo, val lastModified: Long)
+    data class QueueFile(
+        val id: String,
+        val fileName: String,
+        val size: Long,
+        val uri: Uri? = null,
+        val fileType: String? = null,
+        val messageText: String? = null
+    )
     private data class PrepareRequest(val info: Any, val files: Map<String, FileInfo>)
     private data class PrepareResponse(val sessionId: String, val files: Map<String, String>)
     private sealed interface PrepareResult {
@@ -356,7 +476,7 @@ class UploadClient(
         data object PinRequired : PrepareResult
     }
     private data class FileInfo(val id: String, val uri: Uri, val fileName: String, val size: Long, val fileType: String, val sha256: String?, val preview: String? = null)
-    private fun FileInfo.toQueueFile() = QueueFile(id, fileName, size)
+    private fun FileInfo.toQueueFile() = QueueFile(id, fileName, size, uri, fileType, preview)
     private inner class StreamBody(private val type: String, private val length: Long, private val source: () -> java.io.InputStream, private val progress: (Long) -> Unit, private val shouldCancel: () -> Boolean) : RequestBody() {
         override fun contentType(): MediaType? = type.toMediaTypeOrNull()
         override fun contentLength(): Long = length
@@ -367,6 +487,10 @@ class UploadClient(
         fun cancel(sessionId: String): Boolean = activeTransfers[sessionId]?.cancelFromPeer() == true
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private const val BUFFER_SIZE = 32 * 1024
+        private const val MAX_CONCURRENT_RECIPIENT_UPLOADS = 3
+        private const val MAX_CONCURRENT_CHECKSUM_WORKERS = 2
+        private const val MAX_CACHED_CHECKSUMS = 64
+        private const val CHECKSUM_WAIT_POLL_MS = 100L
         private const val MAX_PIN_ATTEMPTS = 3
         private const val PIN_DIALOG_TIMEOUT_MS = 120_000L
         /**

@@ -97,25 +97,41 @@ class SettingsActivity : LocalizedActivity() {
         findViewById<android.view.View>(R.id.checksum_row).setOnClickListener { checksumSwitch.toggle() }
         val autoSaveSwitch = findViewById<Switch>(R.id.auto_save_switch).apply {
             isChecked = settings.autoSaveReceivedFiles()
-            setOnCheckedChangeListener { _, checked -> settings.setAutoSaveReceivedFiles(checked) }
         }
         findViewById<android.view.View>(R.id.auto_save_row).setOnClickListener { autoSaveSwitch.toggle() }
         val autoSaveFavoritesSwitch = findViewById<Switch>(R.id.auto_save_favorites_switch).apply {
             isChecked = settings.autoSaveFavoriteReceivedFiles()
             setOnCheckedChangeListener { _, checked -> settings.setAutoSaveFavoriteReceivedFiles(checked) }
         }
-        val autoSaveFavoritesRow = findViewById<android.view.View>(R.id.auto_save_favorites_row).apply {
+        val autoSaveFavoritesRow = findViewById<View>(R.id.auto_save_favorites_row).apply {
             setOnClickListener { autoSaveFavoritesSwitch.toggle() }
         }
-        // Favorites are matched by fingerprint, which is only verified over TLS, so the
-        // receiver ignores this option without encryption. Show it as unavailable then.
-        // The stored choice is kept and applies again once encryption is turned on.
-        fun updateAutoSaveFavoritesAvailability(encryptionEnabled: Boolean) {
-            autoSaveFavoritesSwitch.isEnabled = encryptionEnabled
-            autoSaveFavoritesRow.isEnabled = encryptionEnabled
-            autoSaveFavoritesRow.alpha = if (encryptionEnabled) 1f else DISABLED_ROW_ALPHA
+        val autoSaveFavoritesTitle = findViewById<TextView>(R.id.auto_save_favorites_title)
+        val autoSaveFavoritesIcon = findViewById<View>(R.id.auto_save_favorites_icon)
+        val autoSaveFavoritesSummary = findViewById<TextView>(R.id.auto_save_favorites_summary)
+        fun updateAutoSaveFavoritesAvailability() {
+            val encryptionEnabled = settings.encryptionEnabled()
+            val enabled = !autoSaveSwitch.isChecked && encryptionEnabled
+            autoSaveFavoritesSwitch.isEnabled = enabled
+            autoSaveFavoritesRow.isEnabled = enabled
+            autoSaveFavoritesRow.isClickable = enabled
+            val alpha = if (enabled) 1f else DISABLED_ROW_ALPHA
+            autoSaveFavoritesSwitch.alpha = alpha
+            autoSaveFavoritesTitle.alpha = alpha
+            autoSaveFavoritesIcon.alpha = alpha
+            autoSaveFavoritesSummary.setText(
+                when {
+                    autoSaveSwitch.isChecked -> R.string.settings_auto_save_favorites_covered_summary
+                    !encryptionEnabled -> R.string.settings_auto_save_favorites_requires_encryption_summary
+                    else -> R.string.settings_auto_save_favorites_summary
+                }
+            )
         }
-        updateAutoSaveFavoritesAvailability(settings.encryptionEnabled())
+        autoSaveSwitch.setOnCheckedChangeListener { _, checked ->
+            settings.setAutoSaveReceivedFiles(checked)
+            updateAutoSaveFavoritesAvailability()
+        }
+        updateAutoSaveFavoritesAvailability()
         val receivePinSwitch = findViewById<Switch>(R.id.receive_pin_switch).apply {
             isChecked = settings.receivePin() != null
             setOnCheckedChangeListener { _, checked ->
@@ -147,7 +163,7 @@ class SettingsActivity : LocalizedActivity() {
             isChecked = settings.encryptionEnabled()
             setOnCheckedChangeListener { _, checked ->
                 settings.setEncryptionEnabled(checked)
-                updateAutoSaveFavoritesAvailability(checked)
+                updateAutoSaveFavoritesAvailability()
                 reloadNetwork()
             }
         }

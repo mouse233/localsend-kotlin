@@ -9,6 +9,12 @@ class PendingSendQueueState<T> {
         entries.forEach { (key, value) -> values[key] = value }
     }
 
+    fun addAll(entries: List<Pair<String, T>>) {
+        entries.forEach { (key, value) -> values[key] = value }
+    }
+
+    fun contains(key: String): Boolean = key in values
+
     fun remove(key: String): Boolean = values.remove(key) != null
 
     fun clear() = values.clear()

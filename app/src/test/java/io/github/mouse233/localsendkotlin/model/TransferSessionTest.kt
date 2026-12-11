@@ -130,4 +130,24 @@ class TransferSessionTest {
         assertEquals(ActiveTransferFile.Status.COMPLETED, queues["current"]!!["done"]!!.status)
         assertEquals(ActiveTransferFile.Status.CANCELLED, queues["current"]!!["cancelled"]!!.status)
     }
+
+    @Test
+    fun groupsSessionsWithPeerAliasAndErrorMessageIndependently() {
+        val deviceAFile = ActiveTransferFile(
+            "session-a", "f1", "report.pdf", 0L, 100L, Status.FAILED,
+            1L, startedAtMillis, Direction.OUTGOING, peerAlias = "Device A", errorMessage = "Rejected"
+        )
+        val deviceBFile = ActiveTransferFile(
+            "session-b", "f2", "report.pdf", 100L, 100L, Status.COMPLETED,
+            2L, startedAtMillis + 5, Direction.OUTGOING, peerAlias = "Device B"
+        )
+
+        val sessions = groupTransferSessions(listOf(deviceAFile, deviceBFile), TransferSortOrder.NEWEST_FIRST)
+
+        assertEquals(2, sessions.size)
+        assertEquals("Device B", sessions[0].peerAlias)
+        assertEquals(null, sessions[0].errorMessage)
+        assertEquals("Device A", sessions[1].peerAlias)
+        assertEquals("Rejected", sessions[1].errorMessage)
+    }
 }

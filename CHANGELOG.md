@@ -1,5 +1,26 @@
 # Changelog
 
+## [v1.0.2] - 2026-12-11
+
+### Added
+
+- Added a **Send mode** selector (**Single recipient** / **Multiple recipients**) next to Favorites on the main send screen. Tapping a device in **Multiple recipients** mode starts an independent concurrent upload without clearing the send queue.
+- Added Transfer center file actions (**Open**, **Show in folder**, **Share**, **Add to queue**) on completed incoming and outgoing files, plus session-level **Show in folder**, **Add to queue**, and outgoing **Retry** actions (issue #63).
+- Added summary text below **Open transfer center when sending** in Settings to note that it applies to Single recipient mode only.
+
+### Changed
+
+- Unified live per-device send status and progress bar display across both **Single recipient** and **Multiple recipients** modes without changing device row height, and cleared finished statuses when refreshing or rediscovering offline peers.
+- Displayed only the peer device name on Transfer center session headers and updated menu button ripples to render above session cards.
+- Reused shared SHA-256 checksum computations across concurrent multi-recipient uploads and managed temporary send files and URI grants with reference-counted session leases.
+- Excluded device TLS identity and receive PIN data from system backups, required verified TLS fingerprints for favorite auto-save and known HTTPS peers, and deferred receive destination creation until upload starts.
+
+### Fixed
+
+- Serialized send resource cleanup with folder-scanning leases, guarded against rapid duplicate sends to an active peer, disabled opening files by tapping rows directly in Transfer center, and excluded synthetic Photo Picker paths from **Show in folder**.
+- Hardened prepare-upload confirmation timeouts, session cleanup across cancellation/failure/expiry, keystore recovery, and discovery resource lifecycle on interrupted startup.
+- Disabled **Auto-accept from favorites** in Settings when global **Auto-save received files** is enabled.
+
 ## [v1.0.1] - 2026-12-06
 
 ### Added

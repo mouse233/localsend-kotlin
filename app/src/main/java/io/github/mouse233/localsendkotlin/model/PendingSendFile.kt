@@ -6,5 +6,7 @@ import android.net.Uri
 data class PendingSendFile(
     val uri: Uri,
     val displayName: String,
-    val size: Long
+    val size: Long,
+    val mimeType: String? = null,
+    val messageText: String? = null
 )

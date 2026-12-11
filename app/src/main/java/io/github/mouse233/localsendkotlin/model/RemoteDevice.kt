@@ -10,4 +10,7 @@ data class RemoteDevice(
     val port: Int,
     val protocol: String,
     val downloadEnabled: Boolean
-)
+) {
+    /** Stable key matching device discovery deduplication. */
+    fun selectionKey(): String = fingerprint.ifBlank { "$address:$port" }
+}

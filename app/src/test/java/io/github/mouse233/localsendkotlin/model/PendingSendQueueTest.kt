@@ -30,4 +30,17 @@ class PendingSendQueueTest {
         queue.clear()
         assertTrue(queue.snapshot().isEmpty())
     }
+
+    @Test
+    fun addAllAppendsNewItemsAndDeduplicatesExistingOnes() {
+        val queue = PendingSendQueueState<String>()
+        queue.replace(listOf("first" to first))
+
+        queue.addAll(listOf("second" to second, "first" to "updated.txt"))
+
+        assertEquals(listOf("updated.txt", second), queue.snapshot())
+        assertTrue(queue.contains("first"))
+        assertTrue(queue.contains("second"))
+        assertFalse(queue.contains("third"))
+    }
 }
