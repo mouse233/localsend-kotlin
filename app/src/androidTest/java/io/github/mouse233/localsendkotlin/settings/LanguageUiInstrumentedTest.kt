@@ -25,6 +25,7 @@ import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isChecked
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.isEnabled
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.platform.app.InstrumentationRegistry
@@ -186,6 +187,80 @@ class LanguageUiInstrumentedTest {
             }
         } finally {
             settings.setOpenTransferCenterWhenSending(originalAutoOpen)
+        }
+    }
+
+    @Test
+    fun autoSaveDisablesFavoritesWithoutOverwritingTheSavedChoice() {
+        val settings = AppSettings(context)
+        val originalAutoSave = settings.autoSaveReceivedFiles()
+        val originalFavorites = settings.autoSaveFavoriteReceivedFiles()
+        val originalEncryption = settings.encryptionEnabled()
+        val autoSave = onView(withId(R.id.auto_save_row))
+        val favoritesRow = onView(withId(R.id.auto_save_favorites_row))
+        val favoritesSwitch = onView(withId(R.id.auto_save_favorites_switch))
+        val summary = onView(withId(R.id.auto_save_favorites_summary))
+        try {
+            for ((language, reason) in listOf("en" to "Covered by Auto-save.", "zh" to "已由「自动保存」覆盖。")) {
+                settings.setLanguage(language)
+                settings.setEncryptionEnabled(true)
+                for (favoriteEnabled in listOf(true, false)) {
+                    settings.setAutoSaveReceivedFiles(false)
+                    settings.setAutoSaveFavoriteReceivedFiles(favoriteEnabled)
+                    val savedChoice = if (favoriteEnabled) isChecked() else not(isChecked())
+                    ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                        autoSave.perform(scrollTo(), click())
+                        favoritesRow.perform(scrollTo()).check(matches(not(isEnabled())))
+                        favoritesSwitch.check(matches(not(isEnabled()))).check(matches(savedChoice))
+                        summary.check(matches(withText(reason))).check(matches(isDisplayed()))
+                        scenario.onActivity { activity ->
+                            val title = activity.findViewById<TextView>(R.id.auto_save_favorites_title)
+                            val explanation = activity.findViewById<TextView>(R.id.auto_save_favorites_summary)
+                            assertTrue(title.lineCount + explanation.lineCount <= 3)
+                            assertTrue(explanation.lineCount <= 2)
+                            for (label in listOf(title, explanation)) {
+                                assertEquals(label.text.length, label.layout.getLineEnd(label.lineCount - 1))
+                                assertTrue((0 until label.lineCount).all { label.layout.getEllipsisCount(it) == 0 })
+                            }
+                        }
+                        if (favoriteEnabled) {
+                            onView(withId(R.id.receive_directory_row)).perform(scrollTo())
+                            summary.check(matches(isDisplayed()))
+                            instrumentation.uiAutomation.waitForIdle(250, 3_000)
+                            saveScreenshot("$language-auto-save-favorites")
+                        }
+
+                        favoritesRow.perform(click())
+                        favoritesSwitch.perform(click()).check(matches(savedChoice))
+                        assertEquals(favoriteEnabled, settings.autoSaveFavoriteReceivedFiles())
+
+                        scenario.recreate()
+                        favoritesRow.perform(scrollTo()).check(matches(not(isEnabled())))
+                        favoritesSwitch.check(matches(savedChoice))
+                        summary.check(matches(withText(reason)))
+
+                        autoSave.perform(scrollTo(), click())
+                        favoritesRow.perform(scrollTo()).check(matches(isEnabled()))
+                        favoritesSwitch.check(matches(isEnabled())).check(matches(savedChoice))
+                        summary.check(matches(withText(AppLocale.text(context, R.string.settings_auto_save_favorites_summary))))
+                        favoritesRow.perform(click())
+                        assertEquals(!favoriteEnabled, settings.autoSaveFavoriteReceivedFiles())
+                    }
+                }
+            }
+
+            settings.setEncryptionEnabled(false)
+            settings.setAutoSaveReceivedFiles(true)
+            ActivityScenario.launch(SettingsActivity::class.java).use {
+                autoSave.perform(scrollTo(), click())
+                favoritesRow.perform(scrollTo()).check(matches(not(isEnabled())))
+                favoritesSwitch.check(matches(not(isEnabled())))
+                summary.check(matches(withText("开启加密以验证发送方身份。")))
+            }
+        } finally {
+            settings.setAutoSaveReceivedFiles(originalAutoSave)
+            settings.setAutoSaveFavoriteReceivedFiles(originalFavorites)
+            settings.setEncryptionEnabled(originalEncryption)
         }
     }
 

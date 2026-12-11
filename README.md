@@ -111,6 +111,8 @@ The project can also be opened in Android Studio and run with the `app` configur
 
 **View transfers** opens the Transfer center. Send and receive sessions are sorted by when they started, with the newest first by default. You can change the order in the Transfer center or Settings. **Clear history** removes finished sessions from the Transfer center, including successful, failed, and cancelled sessions. The Transfer center marks an incoming file as failed when its size or checksum does not match.
 
+In **Settings → Receive**, turning on **Auto-save** disables **Auto-save from favorites** because the broader setting also covers favorites. Turning **Auto-save** off restores access to the saved favorites setting when encryption is enabled.
+
 The **Refresh** button clears the current device list and sends another device multicast announcement. It is useful after connecting to Wi-Fi or when you want a fresh nearby-device scan.
 
 ## File storage and permissions

@@ -304,9 +304,12 @@
                     android:layout_weight="1"
                     android:orientation="vertical">
                     <TextView
+                        android:id="@+id/auto_save_favorites_title"
                         style="@style/SettingsListTitle"
+                        android:labelFor="@id/auto_save_favorites_switch"
                         android:text="@string/settings_auto_save_favorites" />
                     <TextView
+                        android:id="@+id/auto_save_favorites_summary"
                         style="@style/SettingsListSummary"
                         android:layout_marginTop="@dimen/settings_list_summary_spacing"
                         android:text="@string/settings_auto_save_favorites_summary" />
