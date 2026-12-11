@@ -1,5 +1,6 @@
 package io.github.mouse233.localsendkotlin.settings
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -9,11 +10,16 @@ import io.github.mouse233.localsendkotlin.model.FavoriteDevice
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
 import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
+import io.github.mouse233.localsendkotlin.security.TlsIdentity
 import java.util.UUID
 
 /** Persistent user choices that affect LocalSend identity and transfers. */
 class AppSettings(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    private val identityPreferences = context.applicationContext.getSharedPreferences(
+        TlsIdentity.IDENTITY_PREFERENCES_NAME,
+        Context.MODE_PRIVATE
+    )
     private val gson = Gson()
 
     fun deviceName(): String = preferences.getString(DEVICE_NAME_KEY, null)?.trim().orEmpty()
@@ -113,6 +119,10 @@ class AppSettings(context: Context) {
             gson.fromJson(raw, Array<FavoriteDevice>::class.java)?.toList().orEmpty()
         }.getOrDefault(emptyList())
     }
+
+    internal fun httpsFavoriteFingerprints(): List<String> = favoriteDevices()
+        .filter { it.protocol.equals("https", ignoreCase = true) }
+        .map { it.fingerprint }
 
     fun isFavorite(fingerprint: String): Boolean = favoriteDevices().any {
         it.fingerprint.equals(fingerprint, ignoreCase = true)
@@ -247,8 +257,35 @@ class AppSettings(context: Context) {
         preferences.edit().putStringSet(NETWORK_INTERFACES_KEY, names.toSet()).apply()
     }
 
-    fun plainHttpFingerprint(): String = preferences.getString(HTTP_FINGERPRINT_KEY, null) ?: UUID.randomUUID().toString().also {
-        preferences.edit().putString(HTTP_FINGERPRINT_KEY, it).apply()
+    /**
+     * The plain-HTTP identity lives with the TLS identity in a preferences file that is
+     * excluded from backup and device transfer (see data_extraction_rules.xml), so a
+     * restored device does not share this device's fingerprint. Older versions stored
+     * it in [PREFERENCES_NAME]; it is moved once so existing peers keep recognising us.
+     * A value restored from an older version's backup is removed by
+     * [discardRestoredPlainHttpFingerprint] before it can be moved.
+     */
+    fun plainHttpFingerprint(): String {
+        synchronized(IDENTITY_LOCK) {
+            identityPreferences.getString(HTTP_FINGERPRINT_KEY, null)?.let { return it }
+            val fingerprint = preferences.getString(HTTP_FINGERPRINT_KEY, null) ?: UUID.randomUUID().toString()
+            // One-time write: commit the new copy before dropping the old one, so a process
+            // death in between cannot lose the identity and change our fingerprint.
+            if (identityPreferences.edit().putString(HTTP_FINGERPRINT_KEY, fingerprint).commit()) {
+                preferences.edit().remove(HTTP_FINGERPRINT_KEY).apply()
+            }
+            return fingerprint
+        }
+    }
+
+    /**
+     * Called after a backup restore. Backups made by versions before the identity was
+     * excluded still carry the original device's plain-HTTP fingerprint in
+     * [PREFERENCES_NAME]; dropping it makes this device generate its own.
+     */
+    @SuppressLint("ApplySharedPref") // The restore agent's process may exit right after this.
+    fun discardRestoredPlainHttpFingerprint() {
+        preferences.edit().remove(HTTP_FINGERPRINT_KEY).commit()
     }
 
     private fun defaultDeviceName(): String = Build.MODEL.ifBlank { "Android" }
@@ -263,6 +300,7 @@ class AppSettings(context: Context) {
     }
 
     private companion object {
+        val IDENTITY_LOCK = Any()
         const val PREFERENCES_NAME = "app_settings"
         const val DEVICE_NAME_KEY = "device_name"
         const val DEVICE_TYPE_KEY = "device_type"

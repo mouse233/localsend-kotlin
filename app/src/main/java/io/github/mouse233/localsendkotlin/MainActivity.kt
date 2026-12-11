@@ -1185,6 +1185,9 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     override fun onFileReceiveCancelled(file: ActiveTransferFile, sessionComplete: Boolean) {
         if (sessionComplete) showActiveTransferShortcut()
     }
+    override fun onFileReceiveFailed(file: ActiveTransferFile) {
+        showActiveTransferShortcut()
+    }
     override fun onFileReceived(sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean) {
         val message = getString(R.string.download_completed, file.displayName)
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()

@@ -1,5 +1,7 @@
 # LocalSend Kotlin
 
+[![GitHub 最新稳定版](https://img.shields.io/github/v/release/mouse233/localsend-kotlin?label=GitHub%20Release&logo=github)](https://github.com/mouse233/localsend-kotlin/releases/latest) [![F-Droid 版本](https://img.shields.io/f-droid/v/io.github.mouse233.localsendkotlin?label=F-Droid&logo=fdroid)](https://f-droid.org/packages/io.github.mouse233.localsendkotlin/) [![Apache 2.0 许可证](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](../LICENSE) ![Android 5.0 及以上（API 21+）](https://img.shields.io/badge/Android-5.0%2B%20(API%2021%2B)-3DDC84?logo=android&logoColor=white) ![Kotlin 2.2.10](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?logo=kotlin&logoColor=white)
+
 [English](../README.md) | [简体中文](README.zh-CN.md)
 
 一个使用 Kotlin 编写的非官方 Android LocalSend 客户端。本项目与原版 LocalSend 项目没有隶属、赞助或官方授权关系，目标是与原版客户端互操作，并支持在局域网内安全地发送和接收文件。
@@ -105,7 +107,7 @@ app/build/outputs/apk/debug/app-debug.apk
 5. 如果接收端弹出提示，在接收端确认传输。
 6. 在「查看传输」中查看进度或取消正在进行的传输。启用历史记录后，可在「历史」中查看已接收的文件。
 
-点击“查看传输”可打开传输中心。收发会话统一按发起时间排序，默认最新在前。可以在传输中心或设置中更改顺序。“清空历史”会移除传输中心里已成功、已失败和已取消的会话记录。
+点击“查看传输”可打开传输中心。收发会话统一按发起时间排序，默认最新在前。可以在传输中心或设置中更改顺序。“清空历史”会移除传输中心里已成功、已失败和已取消的会话记录。接收时，文件长度不符或未通过已开启的校验和验证，传输中心会将该文件标记为失败。
 
 主页的“刷新”按钮会先清空当前设备列表，再重新发送一次设备多播公告，用于设备刚连接网络或需要重新查找附近设备时使用。
 

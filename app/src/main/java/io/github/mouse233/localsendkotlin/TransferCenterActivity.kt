@@ -147,6 +147,8 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
 
     override fun onFileReceiveCancelled(file: ActiveTransferFile, sessionComplete: Boolean) = refresh()
 
+    override fun onFileReceiveFailed(file: ActiveTransferFile) = refresh()
+
     override fun onFileReceived(sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean) = refresh()
 
     override fun onIncomingSessionCompleted(sessionId: String) = refresh()

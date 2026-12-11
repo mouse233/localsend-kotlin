@@ -9,6 +9,8 @@
     <string name="upload_not_accepted">The receiver did not accept any files</string>
     <string name="upload_failed">Could not send files</string>
     <string name="upload_tls_failed">Could not verify the receiver’s TLS certificate. The connection was refused.</string>
+    <string name="upload_requires_https">This receiver requires HTTPS.</string>
+    <string name="download_failed">Could not receive %1$s.</string>
     <string name="upload_timeout">The receiver did not respond in time. Check its network connection and try again.</string>
     <string name="upload_connection_failed">Could not connect to the receiver. Check its address and network connection.</string>
     <string name="upload_access_denied">File access was denied. Select the file again and retry.</string>

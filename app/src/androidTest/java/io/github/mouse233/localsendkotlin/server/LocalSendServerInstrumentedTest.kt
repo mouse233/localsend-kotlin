@@ -129,6 +129,7 @@ class LocalSendServerInstrumentedTest {
             onTransferCancelRequested = { _, _, _ -> transferEvents.incrementAndGet() },
             onFileProgress = { _, _, _, _, _ -> transferEvents.incrementAndGet() },
             onFileReceiveCancelled = { _, _, _, _ -> transferEvents.incrementAndGet() },
+            onFileReceiveFailed = { _, _, _, _ -> transferEvents.incrementAndGet() },
             onFileReceived = { _, _, _, _, _ -> transferEvents.incrementAndGet() }
         )
         server = LocalSendServer(

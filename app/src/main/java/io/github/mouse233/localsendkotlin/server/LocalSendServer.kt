@@ -115,7 +115,12 @@ class LocalSendServer(
             Log.w(TAG, "Prepare upload rejected because client identity did not match TLS certificate")
             return forbidden()
         }
-        val response = incomingTransfers.prepare(request, session.remoteIpAddress) ?: return rejected()
+        // validIdentity() has matched the fingerprint to the TLS client certificate only
+        // when encryption is on; over plain HTTP it is an unauthenticated claim.
+        val response = incomingTransfers.prepare(
+            request.copy(identityVerified = encryptionEnabled),
+            session.remoteIpAddress
+        ) ?: return rejected()
         if (response.files.isEmpty()) {
             return newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
         }

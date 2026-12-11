@@ -13,5 +13,6 @@ interface DiscoveryListener {
     fun onIncomingSessionPrepared(sessionId: String, request: IncomingTransferManager.PrepareUploadRequest)
     fun onFileReceiveProgress(sessionId: String, fileId: String, fileName: String, received: Long, total: Long)
     fun onFileReceiveCancelled(sessionId: String, fileId: String, fileName: String, sessionComplete: Boolean)
+    fun onFileReceiveFailed(sessionId: String, fileId: String, fileName: String, sessionComplete: Boolean)
     fun onFileReceived(sessionId: String, fileId: String, file: ReceivedFile, sessionComplete: Boolean, senderAlias: String)
 }
