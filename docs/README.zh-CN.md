@@ -1,5 +1,7 @@
 # LocalSend Kotlin
 
+[![GitHub 最新稳定版](https://img.shields.io/github/v/release/mouse233/localsend-kotlin?label=GitHub%20Release&logo=github)](https://github.com/mouse233/localsend-kotlin/releases/latest) [![F-Droid 版本](https://img.shields.io/f-droid/v/io.github.mouse233.localsendkotlin?label=F-Droid&logo=fdroid)](https://f-droid.org/packages/io.github.mouse233.localsendkotlin/) [![Apache 2.0 许可证](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](../LICENSE) ![Android 5.0 及以上（API 21+）](https://img.shields.io/badge/Android-5.0%2B%20(API%2021%2B)-3DDC84?logo=android&logoColor=white) ![Kotlin 2.2.10](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?logo=kotlin&logoColor=white)
+
 [English](../README.md) | [简体中文](README.zh-CN.md)
 
 一个使用 Kotlin 编写的非官方 Android LocalSend 客户端。本项目与原版 LocalSend 项目没有隶属、赞助或官方授权关系，目标是与原版客户端互操作，并支持在局域网内安全地发送和接收文件。

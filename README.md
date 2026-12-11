@@ -1,5 +1,7 @@
 # LocalSend Kotlin
 
+[![Latest stable GitHub release](https://img.shields.io/github/v/release/mouse233/localsend-kotlin?label=GitHub%20Release&logo=github)](https://github.com/mouse233/localsend-kotlin/releases/latest) [![F-Droid version](https://img.shields.io/f-droid/v/io.github.mouse233.localsendkotlin?label=F-Droid&logo=fdroid)](https://f-droid.org/packages/io.github.mouse233.localsendkotlin/) [![Apache 2.0 license](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE) ![Android 5.0+ (API 21+)](https://img.shields.io/badge/Android-5.0%2B%20(API%2021%2B)-3DDC84?logo=android&logoColor=white) ![Kotlin 2.2.10](https://img.shields.io/badge/Kotlin-2.2.10-7F52FF?logo=kotlin&logoColor=white)
+
 [English](README.md) | [简体中文](docs/README.zh-CN.md)
 
 An unofficial, lightweight native Android LocalSend client written in Kotlin. This project is not affiliated with or endorsed by the official LocalSend project. It aims to interoperate with the official LocalSend clients and provide secure file transfer on local networks, including older Android devices.
