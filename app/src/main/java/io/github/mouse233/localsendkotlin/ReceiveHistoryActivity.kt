@@ -13,7 +13,6 @@ import android.provider.MediaStore
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.github.mouse233.localsendkotlin.history.ReceiveHistoryStore
@@ -21,6 +20,7 @@ import io.github.mouse233.localsendkotlin.history.ReceiveHistoryText
 import io.github.mouse233.localsendkotlin.model.ReceiveHistoryEntry
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.transfer.IncomingMessageLink
+import io.github.mouse233.localsendkotlin.transfer.TransferFileActions
 import io.github.mouse233.localsendkotlin.ui.ReceiveHistoryAdapter
 import io.github.mouse233.localsendkotlin.ui.SystemBars
 import io.github.mouse233.localsendkotlin.ui.ThemeColors
@@ -81,17 +81,9 @@ class ReceiveHistoryActivity : LocalizedActivity() {
             showMessage(entry)
             return
         }
-        if (!fileExists(entry)) {
-            Toast.makeText(this, R.string.file_no_longer_exists, Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(entry.uri, entry.mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
-        } catch (_: Exception) {
-            Toast.makeText(this, R.string.open_file_failed, Toast.LENGTH_SHORT).show()
+        val result = TransferFileActions.openFile(this, entry.uri, entry.displayName, entry.mimeType)
+        if (result is TransferFileActions.ActionResult.Failure) {
+            Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -143,37 +135,20 @@ class ReceiveHistoryActivity : LocalizedActivity() {
     private fun openDirectory() {
         val selectedTree = settings.receiveDirectoryUri()
         val localDirectory = selectedTree?.let(::primaryExternalDirectory) ?: defaultDirectory()
-        val localUri = localDirectory?.let(::fileProviderUri)
-        val folderUri = localUri ?: selectedTree?.let { tree ->
+        val treeDocumentUri = selectedTree?.let { tree ->
             // SAF destinations are already content URIs. Convert the tree URI
             // to its document URI, matching LocalSend's Android implementation.
             DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        } ?: defaultDirectoryDocumentUri()
-        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            // open_filex uses */* for a plain filesystem directory path.
-            // This broad type is what makes the system show all apps that can
-            // accept the location, matching the official LocalSend behavior.
-            val mimeType = if (localUri != null) "*/*" else DocumentsContract.Document.MIME_TYPE_DIR
-            setDataAndType(folderUri, mimeType)
-            addCategory(Intent.CATEGORY_DEFAULT)
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        try {
-            // LocalSend opens this generic ACTION_VIEW directly. Android then
-            // resolves all file managers that support browsing directories.
-            startActivity(viewIntent)
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        putExtra(DocumentsContract.EXTRA_INITIAL_URI, selectedTree ?: folderUri)
-                    }
-                })
-            } catch (_: Exception) {
-                Toast.makeText(this, R.string.open_directory_failed, Toast.LENGTH_SHORT).show()
-            }
+        val target = TransferFileActions.FolderTarget(
+            localDirectory = localDirectory,
+            documentUri = treeDocumentUri ?: defaultDirectoryDocumentUri(),
+            initialTreeUri = selectedTree ?: treeDocumentUri ?: defaultDirectoryDocumentUri(),
+            isDownloads = selectedTree == null
+        )
+        val result = TransferFileActions.openFolderTarget(this, target)
+        if (result is TransferFileActions.ActionResult.Failure) {
+            Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -194,25 +169,10 @@ class ReceiveHistoryActivity : LocalizedActivity() {
         null
     }
 
-    private fun fileProviderUri(directory: File): Uri? {
-        return try {
-            if (!directory.exists()) directory.mkdirs()
-            FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", directory)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun defaultDirectoryDocumentUri(): Uri = DocumentsContract.buildDocumentUri(
         EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY,
         "primary:Download/LocalSend Kotlin"
     )
-
-    private fun fileExists(entry: ReceiveHistoryEntry): Boolean = try {
-        contentResolver.openFileDescriptor(entry.uri, "r")?.use { true } ?: false
-    } catch (_: Exception) {
-        false
-    }
 
     private fun showDetails(entry: ReceiveHistoryEntry) {
         val detailsView = layoutInflater.inflate(R.layout.dialog_receive_file_details, null)

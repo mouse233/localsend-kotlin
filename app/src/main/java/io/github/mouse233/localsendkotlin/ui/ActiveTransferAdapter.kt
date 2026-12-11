@@ -7,9 +7,12 @@ import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
 import android.text.format.DateFormat
 import android.view.LayoutInflater
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageButton
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -24,12 +27,21 @@ import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.model.groupTransferSessions
 import io.github.mouse233.localsendkotlin.model.isCancelled
 import io.github.mouse233.localsendkotlin.model.isFinishedTransferSession
+import io.github.mouse233.localsendkotlin.transfer.TransferFileActions
 import java.util.Date
 import java.util.Locale
 
 class ActiveTransferAdapter(
     private val onCancelFile: (String, String) -> Unit,
-    private val onCancelSession: (TransferSession) -> Unit
+    private val onCancelSession: (TransferSession) -> Unit,
+    private val onOpenFile: (ActiveTransferFile) -> Unit = {},
+    private val onShowInFolder: (ActiveTransferFile) -> Unit = {},
+    private val onShareFile: (ActiveTransferFile) -> Unit = {},
+    private val onSendAgainFile: (ActiveTransferFile) -> Unit = {},
+    private val onShowInFolderSession: (TransferSession) -> Unit = {},
+    private val onSendAgainSession: (TransferSession) -> Unit = {},
+    private val onRetrySession: (TransferSession) -> Unit = {},
+    private val canRetrySession: (TransferSession) -> Boolean = { false }
 ) : RecyclerView.Adapter<ActiveTransferAdapter.ViewHolder>() {
     private val rows = mutableListOf<Row>()
     private val checksumProgress = LinkedHashMap<String, ChecksumProgress>()
@@ -132,8 +144,23 @@ class ActiveTransferAdapter(
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         when (val row = rows[position]) {
             is Row.DateLabel -> (holder as DateViewHolder).bind(row.startedAtMillis)
-            is Row.Header -> (holder as HeaderViewHolder).bind(row.session, checksumProgress[row.session.sessionId], onCancelSession)
-            is Row.File -> (holder as FileViewHolder).bind(row.file, onCancelFile)
+            is Row.Header -> (holder as HeaderViewHolder).bind(
+                session = row.session,
+                checksumProgress = checksumProgress[row.session.sessionId],
+                onCancelSession = onCancelSession,
+                canRetrySession = canRetrySession,
+                onRetrySession = onRetrySession,
+                onShowInFolderSession = onShowInFolderSession,
+                onSendAgainSession = onSendAgainSession
+            )
+            is Row.File -> (holder as FileViewHolder).bind(
+                file = row.file,
+                onCancelFile = onCancelFile,
+                onOpenFile = onOpenFile,
+                onShowInFolder = onShowInFolder,
+                onShareFile = onShareFile,
+                onSendAgainFile = onSendAgainFile
+            )
         }
     }
 
@@ -181,24 +208,44 @@ class ActiveTransferAdapter(
     class HeaderViewHolder(itemView: View) : ViewHolder(itemView) {
         private val title: TextView = itemView.findViewById(R.id.transfer_session_title)
         private val summary: TextView = itemView.findViewById(R.id.transfer_session_summary)
+        private val peer: TextView = itemView.findViewById(R.id.transfer_session_peer)
         private val preparationProgress: ProgressBar = itemView.findViewById(R.id.transfer_session_progress)
         private val cancel: Button = itemView.findViewById(R.id.transfer_session_cancel)
+        private val more: ImageButton = itemView.findViewById(R.id.transfer_session_more)
 
-        fun bind(session: TransferSession, checksumProgress: ChecksumProgress?, onCancelSession: (TransferSession) -> Unit) {
+        fun bind(
+            session: TransferSession,
+            checksumProgress: ChecksumProgress?,
+            onCancelSession: (TransferSession) -> Unit,
+            canRetrySession: (TransferSession) -> Boolean,
+            onRetrySession: (TransferSession) -> Unit,
+            onShowInFolderSession: (TransferSession) -> Unit,
+            onSendAgainSession: (TransferSession) -> Unit
+        ) {
+            val context = itemView.context
             val isPreparing = session.direction == ActiveTransferFile.Direction.OUTGOING && checksumProgress != null
             if (isPreparing) {
-                title.text = itemView.context.getString(R.string.transfer_checksum_progress, checksumProgress!!.current, checksumProgress.total)
+                title.text = context.getString(R.string.transfer_checksum_progress, checksumProgress!!.current, checksumProgress.total)
             } else {
                 title.setText(if (session.direction == ActiveTransferFile.Direction.OUTGOING) R.string.transfer_session_sending else R.string.transfer_session_receiving)
             }
+            val peerName = session.peerAlias?.takeIf { it.isNotBlank() }
+            if (!isPreparing && peerName != null) {
+                peer.text = peerName
+                peer.visibility = View.VISIBLE
+            } else {
+                peer.visibility = View.GONE
+            }
             val total = session.files.sumOf { it.totalBytes }
             val transferred = session.files.sumOf { it.receivedBytes.coerceAtLeast(0L) }
-            summary.text = if (session.isCancelled()) {
-                itemView.context.getString(R.string.transfer_cancelled)
-            } else if (session.files.all { it.totalBytes >= 0L }) {
-                itemView.context.getString(R.string.transfer_session_summary, session.files.size, formatBytes(transferred), formatBytes(total))
-            } else {
-                itemView.context.getString(R.string.transfer_session_summary_unknown, session.files.size)
+            val sessionError = session.errorMessage?.takeIf { it.isNotBlank() }
+            summary.text = when {
+                session.isCancelled() -> context.getString(R.string.transfer_cancelled)
+                sessionError != null && session.files.all { it.status == ActiveTransferFile.Status.FAILED } -> sessionError
+                session.files.all { it.totalBytes >= 0L } -> context.getString(
+                    R.string.transfer_session_summary, session.files.size, formatBytes(transferred), formatBytes(total)
+                )
+                else -> context.getString(R.string.transfer_session_summary_unknown, session.files.size)
             }
             summary.visibility = if (isPreparing) View.GONE else View.VISIBLE
             preparationProgress.visibility = if (isPreparing) View.VISIBLE else View.GONE
@@ -211,6 +258,39 @@ class ActiveTransferAdapter(
             cancel.visibility = if (canCancel) View.VISIBLE else View.GONE
             cancel.setText(R.string.cancel_transfer)
             cancel.setOnClickListener { onCancelSession(session) }
+
+            val canRetry = !canCancel &&
+                session.direction == ActiveTransferFile.Direction.OUTGOING &&
+                session.files.any { it.status == ActiveTransferFile.Status.FAILED || it.status == ActiveTransferFile.Status.CANCELLED } &&
+                canRetrySession(session)
+            val canSendAgain = !canCancel &&
+                session.files.any { it.status == ActiveTransferFile.Status.COMPLETED && it.uri != null }
+            val canShowInFolder = !canCancel &&
+                session.files.any {
+                    it.status == ActiveTransferFile.Status.COMPLETED &&
+                        it.uri != null &&
+                        TransferFileActions.canShowInFolder(context, it.uri)
+                }
+            more.visibility = if (canRetry || canSendAgain || canShowInFolder) View.VISIBLE else View.GONE
+            if (canRetry || canSendAgain || canShowInFolder) {
+                more.setOnClickListener { anchor ->
+                    PopupMenu(anchor.context, anchor).apply {
+                        if (canRetry) menu.add(0, MENU_RETRY_SESSION, 0, R.string.retry_transfer)
+                        if (canShowInFolder) menu.add(0, MENU_SHOW_IN_FOLDER_SESSION, 1, R.string.show_in_folder)
+                        if (canSendAgain) menu.add(0, MENU_SEND_AGAIN_SESSION, 2, R.string.send_again)
+                        setOnMenuItemClickListener { item: MenuItem ->
+                            when (item.itemId) {
+                                MENU_RETRY_SESSION -> onRetrySession(session)
+                                MENU_SHOW_IN_FOLDER_SESSION -> onShowInFolderSession(session)
+                                MENU_SEND_AGAIN_SESSION -> onSendAgainSession(session)
+                            }
+                            true
+                        }
+                    }.show()
+                }
+            } else {
+                more.setOnClickListener(null)
+            }
         }
     }
 
@@ -221,8 +301,16 @@ class ActiveTransferAdapter(
         private val detail: TextView = itemView.findViewById(R.id.active_transfer_progress_label)
         private val progress: ProgressBar = itemView.findViewById(R.id.active_transfer_progress)
         private val cancel: Button = itemView.findViewById(R.id.active_transfer_cancel)
+        private val more: ImageButton = itemView.findViewById(R.id.active_transfer_more)
 
-        fun bind(file: ActiveTransferFile, onCancelFile: (String, String) -> Unit) {
+        fun bind(
+            file: ActiveTransferFile,
+            onCancelFile: (String, String) -> Unit,
+            onOpenFile: (ActiveTransferFile) -> Unit,
+            onShowInFolder: (ActiveTransferFile) -> Unit,
+            onShareFile: (ActiveTransferFile) -> Unit,
+            onSendAgainFile: (ActiveTransferFile) -> Unit
+        ) {
             val context = itemView.context
             name.text = file.fileName
             progress.progress = if (file.totalBytes > 0) ((file.receivedBytes * 100L) / file.totalBytes).toInt().coerceIn(0, 100) else 0
@@ -246,6 +334,37 @@ class ActiveTransferAdapter(
             cancel.visibility = if (canCancelThisFile) View.VISIBLE else View.GONE
             cancel.setText(R.string.cancel_file)
             cancel.setOnClickListener { onCancelFile(file.sessionId, file.fileId) }
+
+            val fileUri = file.uri
+            val canActOnFile = file.status == ActiveTransferFile.Status.COMPLETED && fileUri != null
+            itemView.setOnClickListener(null)
+            itemView.isClickable = false
+            more.visibility = if (canActOnFile) View.VISIBLE else View.GONE
+            if (canActOnFile) {
+                more.setOnClickListener { anchor ->
+                    PopupMenu(anchor.context, anchor).apply {
+                        menu.add(0, MENU_OPEN, 0, R.string.open_file)
+                        if (TransferFileActions.canShowInFolder(anchor.context, fileUri!!)) {
+                            menu.add(0, MENU_SHOW_IN_FOLDER, 1, R.string.show_in_folder)
+                        }
+                        menu.add(0, MENU_SHARE, 2, R.string.share_file)
+                        menu.add(0, MENU_SEND_AGAIN, 3, R.string.send_again)
+                        setOnMenuItemClickListener { item: MenuItem ->
+                            when (item.itemId) {
+                                MENU_OPEN -> onOpenFile(file)
+                                MENU_SHOW_IN_FOLDER -> onShowInFolder(file)
+                                MENU_SHARE -> onShareFile(file)
+                                MENU_SEND_AGAIN -> onSendAgainFile(file)
+                            }
+                            true
+                        }
+                    }.show()
+                }
+            } else {
+                itemView.setOnClickListener(null)
+                itemView.isClickable = false
+                more.setOnClickListener(null)
+            }
         }
     }
 
@@ -253,6 +372,13 @@ class ActiveTransferAdapter(
         private const val VIEW_TYPE_HEADER = 0
         private const val VIEW_TYPE_FILE = 1
         private const val VIEW_TYPE_DATE = 2
+        private const val MENU_OPEN = 1
+        private const val MENU_SHOW_IN_FOLDER = 2
+        private const val MENU_SHARE = 3
+        private const val MENU_SEND_AGAIN = 4
+        private const val MENU_RETRY_SESSION = 5
+        private const val MENU_SEND_AGAIN_SESSION = 6
+        private const val MENU_SHOW_IN_FOLDER_SESSION = 7
 
         private fun formatBytes(bytes: Long): String = when {
             bytes < 1024 -> "$bytes B"

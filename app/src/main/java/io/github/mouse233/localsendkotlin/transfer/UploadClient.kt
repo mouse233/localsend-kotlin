@@ -48,15 +48,23 @@ class UploadClient(
     private val gson = Gson()
     private val preparationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uploadExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val batchUploadExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_RECIPIENT_UPLOADS)
     private val cancelExecutor: ExecutorService = Executors.newCachedThreadPool()
     private val pendingTransfers = ConcurrentHashMap<String, PendingTransfer>()
+    private val pinPromptLock = Any()
     @Volatile private var currentTransfer: PendingTransfer? = null
 
     fun send(uri: Uri, device: RemoteDevice, listener: Listener) = send(listOf(uri), device, null, listener)
 
     fun send(uris: List<Uri>, device: RemoteDevice, listener: Listener) = send(uris, device, null, listener)
 
-    fun send(uris: List<Uri>, device: RemoteDevice, messageText: String?, listener: Listener) {
+    fun send(
+        uris: List<Uri>,
+        device: RemoteDevice,
+        messageText: String?,
+        listener: Listener,
+        concurrent: Boolean = false
+    ) {
         val transfer = PendingTransfer("preparing-${UUID.randomUUID()}", device, listener)
         pendingTransfers[transfer.id] = transfer
         preparationExecutor.execute {
@@ -71,7 +79,8 @@ class UploadClient(
                 synchronized(transfer) {
                     transfer.checkCancelled()
                     listener.onPreparationStarted(transfer.id, files.map { it.toQueueFile() })
-                    uploadExecutor.execute { sendPrepared(transfer, files) }
+                    val executor = if (concurrent) batchUploadExecutor else uploadExecutor
+                    executor.execute { sendPrepared(transfer, files) }
                 }
             } catch (exception: Exception) {
                 fail(transfer, exception)
@@ -79,7 +88,87 @@ class UploadClient(
         }
     }
 
-    private fun sendPrepared(transfer: PendingTransfer, filesWithoutChecksums: List<FileInfo>) {
+    /**
+     * Sends one shared file selection to multiple recipients independently with bounded concurrency.
+     * File metadata and SHA-256 checksums are prepared once per batch rather than once per device.
+     */
+    fun sendBatch(uris: List<Uri>, targets: List<BatchTarget>, messageText: String? = null) {
+        if (targets.isEmpty()) return
+        if (targets.size == 1) {
+            val single = targets.single()
+            send(uris, single.device, messageText, single.listener)
+            return
+        }
+        val batch = targets.map { target ->
+            PendingTransfer("preparing-${UUID.randomUUID()}", target.device, target.listener).also {
+                pendingTransfers[it.id] = it
+            }
+        }
+        preparationExecutor.execute {
+            val baseFiles = try {
+                require(uris.isNotEmpty()) { text(R.string.select_file_first) }
+                batch.forEach { transfer ->
+                    if (!transfer.cancelled) {
+                        runCatching {
+                            transfer.report { transfer.listener.onStatus(text(R.string.upload_preparing_files, uris.size)) }
+                        }
+                    }
+                }
+                uris.map { uri -> readFile(uri, messageText.takeIf { uris.size == 1 }) }
+            } catch (exception: Exception) {
+                batch.forEach { transfer -> fail(transfer, exception) }
+                return@execute
+            }
+
+            val perTargetFiles = LinkedHashMap<String, List<FileInfo>>()
+            batch.forEach { transfer ->
+                synchronized(transfer) {
+                    if (transfer.cancelled) return@synchronized
+                    val assigned = baseFiles.map { it.copy(id = UUID.randomUUID().toString()) }
+                    perTargetFiles[transfer.id] = assigned
+                    transfer.listener.onPreparationStarted(transfer.id, assigned.map { it.toQueueFile() })
+                }
+            }
+            if (batch.all { it.cancelled }) return@execute
+
+            val checksummedFiles = if (settings.createChecksums()) {
+                try {
+                    baseFiles.mapIndexed { index, file ->
+                        batch.forEach { transfer ->
+                            synchronized(transfer) {
+                                if (!transfer.cancelled) {
+                                    transfer.listener.onChecksumProgress(transfer.id, index + 1, baseFiles.size)
+                                }
+                            }
+                        }
+                        file.copy(sha256 = sha256(file.uri) { batch.all { it.cancelled } })
+                    }
+                } catch (exception: Exception) {
+                    batch.forEach { transfer -> fail(transfer, exception) }
+                    return@execute
+                }
+            } else {
+                baseFiles
+            }
+
+            batch.forEach { transfer ->
+                val assigned = perTargetFiles[transfer.id] ?: return@forEach
+                val readyFiles = assigned.zip(checksummedFiles) { targetFile, baseFile ->
+                    targetFile.copy(sha256 = baseFile.sha256)
+                }
+                synchronized(transfer) {
+                    if (transfer.cancelled) return@synchronized
+                    batchUploadExecutor.execute { sendPrepared(transfer, readyFiles, checksumsReady = true) }
+                }
+            }
+        }
+    }
+
+    private fun sendPrepared(
+        transfer: PendingTransfer,
+        filesWithoutChecksums: List<FileInfo>,
+        checksumsReady: Boolean = false
+    ) {
         val device = transfer.device
         val listener = transfer.listener
         try {
@@ -88,7 +177,7 @@ class UploadClient(
                 currentTransfer = transfer
                 listener.onStarted(filesWithoutChecksums.size)
             }
-            val files = if (settings.createChecksums()) {
+            val files = if (!checksumsReady && settings.createChecksums()) {
                 filesWithoutChecksums.mapIndexed { index, file ->
                     transfer.report { listener.onChecksumProgress(transfer.id, index + 1, filesWithoutChecksums.size) }
                     file.copy(sha256 = sha256(file.uri) { transfer.cancelled })
@@ -96,7 +185,10 @@ class UploadClient(
             } else {
                 filesWithoutChecksums
             }
-            transfer.report { listener.onStatus(text(R.string.upload_requesting_receiver, device.alias)) }
+            transfer.report {
+                listener.onAwaitingResponse(transfer.id)
+                listener.onStatus(text(R.string.upload_requesting_receiver, device.alias))
+            }
             val prepareResult = prepareWithPin(transfer, files)
             if (prepareResult is PrepareResult.NoTransfer) {
                 finish(transfer) { listener.onCompleted(files.map { it.fileName }) }
@@ -147,6 +239,7 @@ class UploadClient(
         cancelAll()
         preparationExecutor.shutdownNow()
         uploadExecutor.shutdownNow()
+        batchUploadExecutor.shutdownNow()
         cancelExecutor.shutdown()
     }
 
@@ -221,6 +314,7 @@ class UploadClient(
         // so this response must not use the short read timeout of data requests.
         return transfer.execute(request, readTimeoutSeconds = PREPARE_RESPONSE_TIMEOUT_SECONDS) { response ->
             if (response.code == 401) return@execute PrepareResult.PinRequired
+            if (response.code == 403) throw IllegalStateException(text(R.string.send_status_rejected))
             if (response.code == 429) throw IllegalStateException(text(R.string.pin_too_many_attempts))
             if (response.code == 204) return@execute PrepareResult.NoTransfer
             if (!response.isSuccessful) throw IllegalStateException(text(R.string.upload_request_rejected, response.code))
@@ -231,7 +325,8 @@ class UploadClient(
         }
     }
 
-    private fun awaitPin(transfer: PendingTransfer, attempt: Int): String? {
+    private fun awaitPin(transfer: PendingTransfer, attempt: Int): String? = synchronized(pinPromptLock) {
+        if (transfer.cancelled) return@synchronized null
         val latch = CountDownLatch(1)
         val enteredPin = java.util.concurrent.atomic.AtomicReference<String?>()
         transfer.report {
@@ -244,7 +339,7 @@ class UploadClient(
         while (!transfer.cancelled && System.currentTimeMillis() < deadline) {
             if (latch.await(PIN_WAIT_POLL_MS, MILLISECONDS)) break
         }
-        return if (transfer.cancelled) null else enteredPin.get()
+        if (transfer.cancelled) null else enteredPin.get()
     }
 
     private fun upload(transfer: PendingTransfer, sessionId: String, file: FileInfo, token: String, onProgress: (Long) -> Unit) {
@@ -264,8 +359,12 @@ class UploadClient(
     }
 
     private fun client(device: RemoteDevice): OkHttpClient = if (device.protocol == "http") httpClient else identity.tlsIdentity.createSslContext(device.fingerprint).let { context ->
-        OkHttpClient.Builder().sslSocketFactory(context.socketFactory, identity.tlsIdentity.trustManagerFor(device.fingerprint))
-            .hostnameVerifier { _, _ -> true }.connectTimeout(8, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        httpClient.newBuilder()
+            .sslSocketFactory(context.socketFactory, identity.tlsIdentity.trustManagerFor(device.fingerprint))
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
     }
 
     private fun url(device: RemoteDevice, path: String): HttpUrl {
@@ -304,6 +403,7 @@ class UploadClient(
         fun onPinRequired(device: RemoteDevice, attempt: Int, reply: (String?) -> Unit)
         fun onPreparationStarted(sessionId: String, files: List<QueueFile>)
         fun onChecksumProgress(sessionId: String, current: Int, total: Int)
+        fun onAwaitingResponse(sessionId: String) = Unit
         fun onSessionPrepared(preparationSessionId: String, sessionId: String, files: List<QueueFile>)
         fun onProgress(sessionId: String, fileId: String, fileName: String, fileIndex: Int, fileCount: Int, sent: Long, total: Long, totalSent: Long, totalBytes: Long)
         fun onFileCompleted(sessionId: String, fileId: String)
@@ -347,7 +447,15 @@ class UploadClient(
 
         fun cancelFromPeer(): Boolean = cancelTransfer(this, notifyPeer = false)
     }
-    data class QueueFile(val id: String, val fileName: String, val size: Long)
+    data class BatchTarget(val device: RemoteDevice, val listener: Listener)
+    data class QueueFile(
+        val id: String,
+        val fileName: String,
+        val size: Long,
+        val uri: Uri? = null,
+        val fileType: String? = null,
+        val messageText: String? = null
+    )
     private data class PrepareRequest(val info: Any, val files: Map<String, FileInfo>)
     private data class PrepareResponse(val sessionId: String, val files: Map<String, String>)
     private sealed interface PrepareResult {
@@ -356,7 +464,7 @@ class UploadClient(
         data object PinRequired : PrepareResult
     }
     private data class FileInfo(val id: String, val uri: Uri, val fileName: String, val size: Long, val fileType: String, val sha256: String?, val preview: String? = null)
-    private fun FileInfo.toQueueFile() = QueueFile(id, fileName, size)
+    private fun FileInfo.toQueueFile() = QueueFile(id, fileName, size, uri, fileType, preview)
     private inner class StreamBody(private val type: String, private val length: Long, private val source: () -> java.io.InputStream, private val progress: (Long) -> Unit, private val shouldCancel: () -> Boolean) : RequestBody() {
         override fun contentType(): MediaType? = type.toMediaTypeOrNull()
         override fun contentLength(): Long = length
@@ -367,6 +475,7 @@ class UploadClient(
         fun cancel(sessionId: String): Boolean = activeTransfers[sessionId]?.cancelFromPeer() == true
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private const val BUFFER_SIZE = 32 * 1024
+        private const val MAX_CONCURRENT_RECIPIENT_UPLOADS = 3
         private const val MAX_PIN_ATTEMPTS = 3
         private const val PIN_DIALOG_TIMEOUT_MS = 120_000L
         /**

@@ -10,9 +10,11 @@ import android.text.InputType
 import android.view.View
 import android.widget.EditText
 import android.widget.TextView
+import android.widget.Toast
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
+import io.github.mouse233.localsendkotlin.model.PendingSendFile
 import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
 import io.github.mouse233.localsendkotlin.model.TransferSession
@@ -20,11 +22,15 @@ import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.transfer.IncomingReceiveOptions
 import io.github.mouse233.localsendkotlin.transfer.IncomingTransferManager
+import io.github.mouse233.localsendkotlin.transfer.PendingSendRepository
+import io.github.mouse233.localsendkotlin.transfer.TransferFileActions
 import io.github.mouse233.localsendkotlin.transfer.TransferService
 import io.github.mouse233.localsendkotlin.ui.ActiveTransferAdapter
 import io.github.mouse233.localsendkotlin.ui.SystemBars
 import io.github.mouse233.localsendkotlin.ui.ThemeColors
 import io.github.mouse233.localsendkotlin.ui.showTransferSortOrderDialog
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /** Displays current and finished transfer sessions from the background service. */
 class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
@@ -33,9 +39,18 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
     private lateinit var list: RecyclerView
     private lateinit var clearHistoryButton: View
     private var sortOrder = TransferSortOrder.NEWEST_FIRST
+    private val fileActionExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val adapter = ActiveTransferAdapter(
         onCancelFile = { sessionId, fileId -> transferService?.cancelIncomingFile(sessionId, fileId) },
-        onCancelSession = ::confirmCancelSession
+        onCancelSession = ::confirmCancelSession,
+        onOpenFile = ::openTransferredFile,
+        onShowInFolder = ::showTransferredFileInFolder,
+        onShareFile = ::shareTransferredFile,
+        onSendAgainFile = ::sendTransferredFileAgain,
+        onShowInFolderSession = ::showSessionInFolder,
+        onSendAgainSession = ::sendSessionFilesAgain,
+        onRetrySession = ::retryFailedSession,
+        canRetrySession = { session -> transferService?.canRetryOutgoingSession(session.sessionId) == true }
     )
     private var transferService: TransferService? = null
     private var bound = false
@@ -97,6 +112,11 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
             bound = false
         }
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        fileActionExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onDevicesChanged(devices: List<RemoteDevice>) = Unit
@@ -231,6 +251,197 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
             }
             .create()
             .also { it.show(); ThemeColors.apply(it) }
+    }
+
+    private fun openTransferredFile(file: ActiveTransferFile) {
+        val uri = file.uri ?: return
+        fileActionExecutor.execute {
+            val access = TransferFileActions.checkReadable(this, uri, file.fileName, file.totalBytes, file.mimeType)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (access) {
+                    is TransferFileActions.FileAccessResult.Readable -> {
+                        val result = TransferFileActions.launchOpen(this, uri, access.resolvedMimeType)
+                        if (result is TransferFileActions.ActionResult.Failure) {
+                            Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    TransferFileActions.FileAccessResult.PermissionDenied ->
+                        Toast.makeText(this, R.string.file_access_permission_lost, Toast.LENGTH_SHORT).show()
+                    TransferFileActions.FileAccessResult.NotFound ->
+                        Toast.makeText(this, R.string.file_no_longer_exists, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun showTransferredFileInFolder(file: ActiveTransferFile) {
+        val uri = file.uri ?: return
+        fileActionExecutor.execute {
+            val access = TransferFileActions.checkReadable(this, uri, file.fileName, file.totalBytes, file.mimeType)
+            val target = if (access is TransferFileActions.FileAccessResult.Readable) {
+                TransferFileActions.resolveFolderTarget(this, uri)
+            } else null
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (access) {
+                    is TransferFileActions.FileAccessResult.Readable -> {
+                        val result = target?.let { TransferFileActions.openFolderTarget(this, it) }
+                            ?: TransferFileActions.ActionResult.Failure(R.string.open_directory_failed)
+                        if (result is TransferFileActions.ActionResult.Failure) {
+                            Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    TransferFileActions.FileAccessResult.PermissionDenied ->
+                        Toast.makeText(this, R.string.file_access_permission_lost, Toast.LENGTH_SHORT).show()
+                    TransferFileActions.FileAccessResult.NotFound ->
+                        Toast.makeText(this, R.string.file_no_longer_exists, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun shareTransferredFile(file: ActiveTransferFile) {
+        val uri = file.uri ?: return
+        fileActionExecutor.execute {
+            val access = TransferFileActions.checkReadable(this, uri, file.fileName, file.totalBytes, file.mimeType)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (access) {
+                    is TransferFileActions.FileAccessResult.Readable -> {
+                        val result = TransferFileActions.launchShare(
+                            this, uri, access.pendingFile.displayName, access.resolvedMimeType
+                        )
+                        if (result is TransferFileActions.ActionResult.Failure) {
+                            Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    TransferFileActions.FileAccessResult.PermissionDenied ->
+                        Toast.makeText(this, R.string.file_access_permission_lost, Toast.LENGTH_SHORT).show()
+                    TransferFileActions.FileAccessResult.NotFound ->
+                        Toast.makeText(this, R.string.file_no_longer_exists, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun sendTransferredFileAgain(file: ActiveTransferFile) {
+        val uri = file.uri ?: return
+        fileActionExecutor.execute {
+            val access = TransferFileActions.checkReadable(
+                this, uri, file.fileName, file.totalBytes, file.mimeType, file.messageText
+            )
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (access) {
+                    is TransferFileActions.FileAccessResult.Readable -> {
+                        PendingSendRepository.addAll(listOf(access.pendingFile))
+                        Toast.makeText(this, R.string.send_again_added_single, Toast.LENGTH_SHORT).show()
+                        navigateToMainForResend()
+                    }
+                    TransferFileActions.FileAccessResult.PermissionDenied ->
+                        Toast.makeText(this, R.string.file_access_permission_lost, Toast.LENGTH_SHORT).show()
+                    TransferFileActions.FileAccessResult.NotFound ->
+                        Toast.makeText(this, R.string.file_no_longer_exists, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun showSessionInFolder(session: TransferSession) {
+        val candidate = session.files.firstOrNull {
+            it.status == ActiveTransferFile.Status.COMPLETED &&
+                it.uri != null &&
+                TransferFileActions.canShowInFolder(this, it.uri)
+        }
+        if (candidate == null) {
+            Toast.makeText(this, R.string.open_directory_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        showTransferredFileInFolder(candidate)
+    }
+
+    private fun sendSessionFilesAgain(session: TransferSession) {
+        val candidates = session.files.filter { it.status == ActiveTransferFile.Status.COMPLETED && it.uri != null }
+        if (candidates.isEmpty()) {
+            Toast.makeText(this, R.string.send_again_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        fileActionExecutor.execute {
+            val accessible = mutableListOf<PendingSendFile>()
+            var unavailableCount = 0
+            var permissionDeniedCount = 0
+            candidates.forEach { file ->
+                val uri = file.uri ?: return@forEach
+                when (val access = TransferFileActions.checkReadable(
+                    this, uri, file.fileName, file.totalBytes, file.mimeType, file.messageText
+                )) {
+                    is TransferFileActions.FileAccessResult.Readable -> accessible += access.pendingFile
+                    TransferFileActions.FileAccessResult.PermissionDenied -> {
+                        unavailableCount++
+                        permissionDeniedCount++
+                    }
+                    TransferFileActions.FileAccessResult.NotFound -> unavailableCount++
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (accessible.isEmpty()) {
+                    val errorRes = if (permissionDeniedCount > 0 && permissionDeniedCount == unavailableCount) {
+                        R.string.file_access_permission_lost
+                    } else {
+                        R.string.send_again_unavailable
+                    }
+                    Toast.makeText(this, errorRes, Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                PendingSendRepository.addAll(accessible)
+                val toastText = when {
+                    unavailableCount > 0 -> getString(R.string.send_again_partial, accessible.size, unavailableCount)
+                    accessible.size == 1 -> getString(R.string.send_again_added_single)
+                    else -> getString(R.string.send_again_added, accessible.size)
+                }
+                Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
+                navigateToMainForResend()
+            }
+        }
+    }
+
+    private fun retryFailedSession(session: TransferSession) {
+        val candidates = session.files.filter { it.uri != null }
+        fileActionExecutor.execute {
+            var firstFailure: Int? = null
+            for (file in candidates) {
+                val uri = file.uri ?: continue
+                when (TransferFileActions.checkReadable(this, uri, file.fileName, file.totalBytes, file.mimeType)) {
+                    is TransferFileActions.FileAccessResult.Readable -> Unit
+                    TransferFileActions.FileAccessResult.PermissionDenied -> {
+                        firstFailure = R.string.file_access_permission_lost
+                        break
+                    }
+                    TransferFileActions.FileAccessResult.NotFound -> {
+                        firstFailure = R.string.file_no_longer_exists
+                        break
+                    }
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (firstFailure != null) {
+                    Toast.makeText(this, firstFailure, Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                transferService?.retryOutgoingSession(session.sessionId)
+            }
+        }
+    }
+
+    private fun navigateToMainForResend() {
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        )
+        finish()
     }
 
     private fun formatBytes(bytes: Long): String = when {

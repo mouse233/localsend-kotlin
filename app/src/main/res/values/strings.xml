@@ -57,6 +57,7 @@
     <string name="settings_general_section">General</string>
     <string name="settings_transfer_section">Transfer</string>
     <string name="settings_open_transfer_center_when_sending">Open transfer center when sending</string>
+    <string name="settings_open_transfer_center_when_sending_summary">Applies to Single recipient mode only</string>
     <string name="settings_keep_screen_awake">Keep screen awake during transfers</string>
     <string name="settings_hide_ipv6_addresses">Hide IPv6 bind addresses</string>
     <string name="local_endpoint_ipv6_hidden">Device name: %1$s\nBind address: IPv6 addresses hidden</string>
@@ -67,4 +68,25 @@
     <string name="incoming_verify_device">Verify device</string>
     <string name="incoming_options_expanded">Expanded</string>
     <string name="incoming_options_collapsed">Collapsed</string>
+    <string name="send_mode">Send mode</string>
+    <string name="send_mode_single">Single recipient</string>
+    <string name="send_mode_multiple">Multiple recipients</string>
+    <string name="send">Send</string>
+    <string name="files_selected_multiple">Selected %1$d files. Tap devices to send.</string>
+    <string name="send_status_preparing">Preparing files…</string>
+    <string name="send_status_waiting_response">Waiting for response…</string>
+    <string name="send_status_sending_progress">Sending… %1$d%%</string>
+    <string name="send_status_finished">Finished</string>
+    <string name="send_status_rejected">The recipient has rejected the request</string>
+    <string name="show_in_folder">Show in folder</string>
+    <string name="share_file">Share</string>
+    <string name="send_again">Add to queue</string>
+    <string name="retry_transfer">Retry</string>
+    <string name="file_access_permission_lost">File access permission expired or was revoked</string>
+    <string name="share_file_failed">Could not share this file</string>
+    <string name="send_again_added_single">Added file to send queue</string>
+    <string name="send_again_added">Added %1$d files to send queue</string>
+    <string name="send_again_partial">Added %1$d files; %2$d unavailable</string>
+    <string name="send_again_unavailable">No files from this transfer are available</string>
+    <string name="notification_uploading_multiple">Sending files (%1$d recipients)</string>
 </resources>

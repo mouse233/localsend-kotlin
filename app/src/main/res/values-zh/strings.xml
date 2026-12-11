@@ -29,6 +29,7 @@
     <string name="settings_general_section">通用</string>
     <string name="settings_transfer_section">传输</string>
     <string name="settings_open_transfer_center_when_sending">开始发送时打开传输中心</string>
+    <string name="settings_open_transfer_center_when_sending_summary">仅适用于单个接收者</string>
     <string name="settings_keep_screen_awake">传输时保持屏幕唤醒</string>
     <string name="settings_language">语言</string>
     <string name="settings_dark_mode">深色模式</string>
@@ -268,4 +269,25 @@
         <item quantity="one">发现 1 台设备</item>
         <item quantity="other">发现 %d 台设备</item>
     </plurals>
+    <string name="send_mode">发送模式</string>
+    <string name="send_mode_single">单个接收者</string>
+    <string name="send_mode_multiple">多个接收者</string>
+    <string name="send">发送</string>
+    <string name="files_selected_multiple">已选择 %1$d 个文件，点击设备即可发送。</string>
+    <string name="send_status_preparing">正在准备文件…</string>
+    <string name="send_status_waiting_response">等待对方响应…</string>
+    <string name="send_status_sending_progress">正在发送… %1$d%%</string>
+    <string name="send_status_finished">已完成</string>
+    <string name="send_status_rejected">接收方拒绝了请求</string>
+    <string name="show_in_folder">在文件夹中显示</string>
+    <string name="share_file">分享</string>
+    <string name="send_again">加入队列</string>
+    <string name="retry_transfer">重试</string>
+    <string name="file_access_permission_lost">文件访问权限已失效或被撤销</string>
+    <string name="share_file_failed">无法分享此文件</string>
+    <string name="send_again_added_single">已将文件加入待发送列表</string>
+    <string name="send_again_added">已将 %1$d 个文件加入待发送列表</string>
+    <string name="send_again_partial">已加入 %1$d 个文件，%2$d 个文件不可用</string>
+    <string name="send_again_unavailable">该传输中的文件已不可用</string>
+    <string name="notification_uploading_multiple">正在发送文件（%1$d 台设备）</string>
 </resources>

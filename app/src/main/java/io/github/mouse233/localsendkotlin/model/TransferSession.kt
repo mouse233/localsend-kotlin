@@ -5,7 +5,9 @@ data class TransferSession(
     val sessionId: String,
     val direction: ActiveTransferFile.Direction,
     val startedAtMillis: Long,
-    val files: List<ActiveTransferFile>
+    val files: List<ActiveTransferFile>,
+    val peerAlias: String? = files.firstNotNullOfOrNull { it.peerAlias },
+    val errorMessage: String? = files.firstNotNullOfOrNull { it.errorMessage }
 )
 
 enum class TransferSortOrder { NEWEST_FIRST, OLDEST_FIRST }
@@ -23,7 +25,9 @@ fun groupTransferSessions(files: List<ActiveTransferFile>, sortOrder: TransferSo
             sessionId = key.sessionId,
             direction = key.direction,
             startedAtMillis = groupedFiles.first().sessionStartedAtMillis,
-            files = groupedFiles.toList()
+            files = groupedFiles.toList(),
+            peerAlias = groupedFiles.firstNotNullOfOrNull { it.peerAlias },
+            errorMessage = groupedFiles.firstNotNullOfOrNull { it.errorMessage }
         )
     }
 }

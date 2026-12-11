@@ -31,6 +31,7 @@ import android.view.Menu
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -40,7 +41,6 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -49,8 +49,10 @@ import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
 import io.github.mouse233.localsendkotlin.model.FavoriteDevice
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
+import io.github.mouse233.localsendkotlin.model.DeviceSendStatus
 import io.github.mouse233.localsendkotlin.model.PendingSendFile
 import io.github.mouse233.localsendkotlin.model.PendingSendQueue
+import io.github.mouse233.localsendkotlin.model.SendMode
 import io.github.mouse233.localsendkotlin.discovery.LocalNetworkAddress
 import io.github.mouse233.localsendkotlin.discovery.ManualDeviceConnector
 import io.github.mouse233.localsendkotlin.discovery.ManualEndpoint
@@ -59,14 +61,14 @@ import io.github.mouse233.localsendkotlin.sharing.ShareIntentParser
 import io.github.mouse233.localsendkotlin.transfer.IncomingTransferManager
 import io.github.mouse233.localsendkotlin.transfer.IncomingMessageLink
 import io.github.mouse233.localsendkotlin.transfer.IncomingReceiveOptions
+import io.github.mouse233.localsendkotlin.transfer.PendingSendRepository
+import io.github.mouse233.localsendkotlin.transfer.SendResourceStore
 import io.github.mouse233.localsendkotlin.transfer.TransferService
 import io.github.mouse233.localsendkotlin.transfer.TransferServiceState
 import io.github.mouse233.localsendkotlin.ui.DeviceAdapter
 import io.github.mouse233.localsendkotlin.ui.PendingSendAdapter
 import io.github.mouse233.localsendkotlin.ui.SystemBars
 import io.github.mouse233.localsendkotlin.ui.ThemeColors
-import java.io.File
-import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -83,13 +85,16 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     private lateinit var contentActionFab: android.widget.ImageButton
     private var selectedFiles: List<Uri> = emptyList()
     private var selectedMessageText: String? = null
+    private var sendMode = SendMode.SINGLE_RECIPIENT
+    private var deviceSendStatuses: Map<String, DeviceSendStatus> = emptyMap()
+    private var discoveredDevices: List<RemoteDevice> = emptyList()
     private var contentMenuOpen = false
     private var contentMenuBackCallback: OnBackInvokedCallback? = null
     private var appliedLanguage: String? = null
     private var transferService: TransferService? = null
     private var bound = false
     private val settings by lazy { AppSettings(this) }
-    private val deviceAdapter = DeviceAdapter(::sendToDevice, ::showDeviceMenu) { fingerprint -> settings.isFavorite(fingerprint) }
+    private val deviceAdapter = DeviceAdapter(::onDeviceClicked, ::showDeviceMenu) { fingerprint -> settings.isFavorite(fingerprint) }
     private var pendingVerificationRequest: IncomingTransferManager.PrepareUploadRequest? = null
     private var pendingVerificationDecision: ((IncomingReceiveOptions?) -> Unit)? = null
     private var pendingReceiveSettingsRequest: IncomingTransferManager.PrepareUploadRequest? = null
@@ -123,6 +128,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         findViewById<ImageButton>(R.id.manual_send_button).imageTintList = actionIconTint
         findViewById<ImageButton>(R.id.refresh_button).imageTintList = actionIconTint
         findViewById<ImageButton>(R.id.favorites_button).imageTintList = actionIconTint
+        findViewById<ImageButton>(R.id.send_mode_button).imageTintList = actionIconTint
         statusText = findViewById(R.id.discovery_status)
         openTransferButton = findViewById(R.id.open_transfer_button)
         pendingSendBar = findViewById(R.id.pending_send_bar)
@@ -141,10 +147,15 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         }
         openTransferButton.setOnClickListener { openTransferCenter() }
         pendingSendBar.setOnClickListener { showPendingSendSheet() }
-        findViewById<RecyclerView>(R.id.device_list).apply { layoutManager = LinearLayoutManager(this@MainActivity); adapter = deviceAdapter }
+        findViewById<RecyclerView>(R.id.device_list).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            adapter = deviceAdapter
+            itemAnimator = null
+        }
         findViewById<android.view.View>(R.id.refresh_button).setOnClickListener { transferService?.refreshDevices() }
         findViewById<android.view.View>(R.id.manual_send_button).setOnClickListener { showManualSendDialog() }
         findViewById<android.view.View>(R.id.favorites_button).setOnClickListener { showFavoritesDialog() }
+        findViewById<android.view.View>(R.id.send_mode_button).setOnClickListener { showSendModeMenu(it) }
         contentActionFab.setOnClickListener { setContentActionMenuOpen(!contentMenuOpen) }
         configureFabShadow(contentActionFab)
         listOf(
@@ -161,6 +172,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         findViewById<android.view.View>(R.id.content_action_clipboard).setOnClickListener { closeContentActionMenu(); chooseClipboard() }
         restorePendingSendState(savedInstanceState)
         onDevicesChanged(emptyList())
+        refreshMultiSendState()
         updateLocalEndpoint()
         requestLegacyStoragePermission()
         requestNotificationPermission()
@@ -199,6 +211,8 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             return
         }
         updateLocalEndpoint()
+        syncPendingSendFromRepository()
+        refreshMultiSendState()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -224,6 +238,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             outState.putParcelableArrayList(KEY_PENDING_SEND_URIS, ArrayList(selectedFiles))
             selectedMessageText?.let { outState.putString(KEY_PENDING_SEND_MESSAGE, it) }
         }
+        outState.putString(KEY_SEND_MODE, sendMode.name)
         super.onSaveInstanceState(outState)
     }
 
@@ -298,9 +313,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         }
         if (requestCode == FOLDER_REQUEST && resultCode == RESULT_OK) {
             val treeUri = data?.data ?: return
-            try {
-                contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) { }
+            SendResourceStore.persistTreePermission(this, treeUri)
             statusText.text = getString(R.string.content_action_folder_scanning)
             contentExecutor.execute {
                 try {
@@ -354,15 +367,27 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     private fun setSelectedFiles(files: List<Uri>, messageText: String? = null) {
         selectedFiles = files
         selectedMessageText = messageText
-        pendingSendQueue.clear()
         if (files.isNotEmpty()) {
-            statusText.text = getString(R.string.files_selected, files.size)
+            val singleMessage = messageText.takeIf { files.size == 1 }
+            val placeholders = files.map { uri ->
+                PendingSendFile(
+                    uri = uri,
+                    displayName = uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifBlank { getString(R.string.shared_file) },
+                    size = -1L,
+                    messageText = singleMessage
+                )
+            }
+            pendingSendQueue.replace(placeholders)
+            PendingSendRepository.replace(placeholders)
+            SendResourceStore.pruneUnused(this)
+            updateStatusText()
             refreshPendingSendBar()
             contentExecutor.execute {
-                val loaded = files.map { pendingFile(it) }
+                val loaded = files.map { pendingFile(it, singleMessage) }
                 mainHandler.post {
                     if (selectedFiles == files) {
                         pendingSendQueue.replace(loaded)
+                        PendingSendRepository.replace(loaded)
                         refreshPendingSendBar()
                         pendingSendSheet?.findViewById<RecyclerView>(R.id.pending_send_list)?.let {
                             pendingSendAdapter.submitFiles(loaded)
@@ -372,28 +397,61 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
                 }
             }
         } else {
+            pendingSendQueue.clear()
+            PendingSendRepository.clear()
+            SendResourceStore.pruneUnused(this)
             refreshPendingSendBar()
+            updateStatusText()
+        }
+    }
+
+    private fun syncPendingSendFromRepository() {
+        val repositoryFiles = PendingSendRepository.snapshot()
+        val repositoryUris = repositoryFiles.map { it.uri }
+        val repositoryMessage = PendingSendRepository.singleMessageText()
+        if (repositoryUris == selectedFiles && repositoryMessage == selectedMessageText && pendingSendQueue.snapshot() == repositoryFiles) {
+            return
+        }
+        selectedFiles = repositoryUris
+        selectedMessageText = repositoryMessage
+        pendingSendQueue.replace(repositoryFiles)
+        refreshPendingSendBar()
+        updateStatusText()
+        pendingSendSheet?.findViewById<RecyclerView>(R.id.pending_send_list)?.let {
+            pendingSendAdapter.submitFiles(repositoryFiles)
+            resizePendingSendList(it)
         }
     }
 
     @Suppress("DEPRECATION")
     private fun restorePendingSendState(state: Bundle?) {
+        sendMode = state?.getString(KEY_SEND_MODE)?.let { runCatching { SendMode.valueOf(it) }.getOrNull() }
+            ?: SendMode.SINGLE_RECIPIENT
+        val repoFiles = PendingSendRepository.snapshot()
+        if (repoFiles.isNotEmpty()) {
+            syncPendingSendFromRepository()
+            return
+        }
         val files = state?.getParcelableArrayList<Uri>(KEY_PENDING_SEND_URIS).orEmpty()
         if (files.isNotEmpty()) {
+            SendResourceStore.registerRestoredTempUris(this, files)
             setSelectedFiles(files, state?.getString(KEY_PENDING_SEND_MESSAGE))
         }
     }
 
-    private fun pendingFile(uri: Uri): PendingSendFile {
+    private fun pendingFile(uri: Uri, messageText: String? = null): PendingSendFile {
         var name = uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifBlank { getString(R.string.shared_file) }
         var size = -1L
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                name = cursor.getString(0) ?: name
-                size = cursor.getLong(1)
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    if (!cursor.isNull(0)) name = cursor.getString(0) ?: name
+                    if (!cursor.isNull(1)) size = cursor.getLong(1)
+                }
             }
+        } catch (_: Exception) {
         }
-        return PendingSendFile(uri, name, size)
+        return PendingSendFile(uri, name, size, contentResolver.getType(uri), messageText)
     }
 
     private fun refreshPendingSendBar() {
@@ -412,8 +470,11 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     private fun removePendingFile(file: PendingSendFile) {
         selectedFiles = selectedFiles.filterNot { it == file.uri }
         pendingSendQueue.remove(file.uri)
+        PendingSendRepository.remove(file.uri)
         if (selectedFiles.size != 1) selectedMessageText = null
+        SendResourceStore.pruneUnused(this)
         refreshPendingSendBar()
+        updateStatusText()
         pendingSendSheet?.findViewById<RecyclerView>(R.id.pending_send_list)?.let {
             pendingSendAdapter.submitFiles(pendingSendQueue.snapshot())
             resizePendingSendList(it)
@@ -425,7 +486,10 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         selectedFiles = emptyList()
         selectedMessageText = null
         pendingSendQueue.clear()
+        PendingSendRepository.clear()
+        SendResourceStore.pruneUnused(this)
         refreshPendingSendBar()
+        updateStatusText()
         pendingSendSheet?.dismiss()
     }
 
@@ -483,9 +547,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     }
 
     private fun persistReadPermissions(uris: List<Uri>) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) uris.forEach { uri ->
-            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-        }
+        SendResourceStore.persistReadPermissions(this, uris)
     }
 
     private fun collectFolderFiles(treeUri: Uri): List<Uri> {
@@ -531,10 +593,18 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             return
         }
         contentExecutor.execute {
+            val leaseId = "creating-clipboard-${UUID.randomUUID()}"
             try {
-                val copied = uris.mapIndexed { index, uri -> copyToCache(uri, "clipboard_$index") }
-                mainHandler.post { setSelectedFiles(copied) }
+                val copied = uris.mapIndexed { index, uri ->
+                    SendResourceStore.copyToTempCache(this, uri, "clipboard_$index", leaseId)
+                }
+                SendResourceStore.acquireLease(leaseId, copied)
+                mainHandler.post {
+                    setSelectedFiles(copied)
+                    SendResourceStore.releaseLease(this, leaseId)
+                }
             } catch (_: Exception) {
+                SendResourceStore.releaseLease(this, leaseId)
                 mainHandler.post { Toast.makeText(this, R.string.content_action_no_clipboard, Toast.LENGTH_SHORT).show() }
             }
         }
@@ -566,27 +636,18 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
 
     private fun createOutgoingText(text: String) {
         contentExecutor.execute {
+            val leaseId = "creating-text-${UUID.randomUUID()}"
             try {
-                val file = File(cacheDir, "message_${UUID.randomUUID()}.txt")
-                file.writeText(text, Charsets.UTF_8)
-                val uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
-                mainHandler.post { setSelectedFiles(listOf(uri), text) }
+                val uri = SendResourceStore.createTempTextFile(this, text, leaseId)
+                mainHandler.post {
+                    setSelectedFiles(listOf(uri), text)
+                    SendResourceStore.releaseLease(this, leaseId)
+                }
             } catch (_: Exception) {
+                SendResourceStore.releaseLease(this, leaseId)
                 mainHandler.post { Toast.makeText(this, R.string.content_action_text_empty, Toast.LENGTH_SHORT).show() }
             }
         }
-    }
-
-    private fun copyToCache(sourceUri: Uri, prefix: String): Uri {
-        var name = sourceUri.lastPathSegment?.substringAfterLast('/').orEmpty()
-        contentResolver.query(sourceUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) name = cursor.getString(0).orEmpty()
-        }
-        if (name.isBlank()) name = "$prefix.bin"
-        val file = File(cacheDir, "${prefix}_${UUID.randomUUID()}_${File(name).name}")
-        contentResolver.openInputStream(sourceUri)?.use { input -> FileOutputStream(file).use { output -> input.copyTo(output) } }
-            ?: throw IllegalStateException(getString(R.string.upload_cannot_read_file))
-        return FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
     }
 
     private fun closeContentActionMenu() {
@@ -749,9 +810,12 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             val files = selectedFiles
             val message = selectedMessageText
             transferService?.let {
-                clearPendingFiles()
-                it.sendManual(files, endpoint, message)
-                openTransferCenterForSend()
+                it.sendManual(files, endpoint, message, concurrent = true)
+                showActiveTransferShortcut()
+                if (sendMode == SendMode.SINGLE_RECIPIENT) {
+                    clearPendingFiles()
+                    openTransferCenterForSend()
+                }
             } ?: Toast.makeText(this, R.string.service_starting, Toast.LENGTH_SHORT).show()
         }
     }
@@ -929,16 +993,71 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         )
     }
 
+    private fun onDeviceClicked(device: RemoteDevice) {
+        val active = deviceSendStatuses[device.selectionKey()]?.state?.isActive == true
+        if (active && (sendMode == SendMode.MULTIPLE_RECIPIENTS || selectedFiles.isEmpty())) {
+            openTransferCenter()
+            return
+        }
+        sendToDevice(device)
+    }
+
+    private fun showSendModeMenu(anchor: android.view.View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(SEND_MODE_GROUP_ID, SEND_MODE_SINGLE_ID, Menu.NONE, R.string.send_mode_single).apply {
+            isChecked = sendMode == SendMode.SINGLE_RECIPIENT
+        }
+        popup.menu.add(SEND_MODE_GROUP_ID, SEND_MODE_MULTIPLE_ID, Menu.NONE, R.string.send_mode_multiple).apply {
+            isChecked = sendMode == SendMode.MULTIPLE_RECIPIENTS
+        }
+        popup.menu.setGroupCheckable(SEND_MODE_GROUP_ID, true, true)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                SEND_MODE_SINGLE_ID -> {
+                    setSendMode(SendMode.SINGLE_RECIPIENT)
+                    true
+                }
+                SEND_MODE_MULTIPLE_ID -> {
+                    setSendMode(SendMode.MULTIPLE_RECIPIENTS)
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun setSendMode(mode: SendMode) {
+        if (sendMode == mode) return
+        sendMode = mode
+        refreshMultiSendState()
+        updateStatusText()
+    }
+
+    private fun refreshMultiSendState() {
+        deviceAdapter.submitDeviceStatuses(deviceSendStatuses)
+    }
+
+    override fun onDeviceSendStatusesChanged(statuses: Map<String, DeviceSendStatus>) {
+        deviceSendStatuses = statuses
+        deviceAdapter.submitDeviceStatuses(statuses)
+    }
+
     private fun sendToDevice(device: RemoteDevice) {
         if (selectedFiles.isEmpty()) { Toast.makeText(this, R.string.select_file_first, Toast.LENGTH_SHORT).show(); return }
         val files = selectedFiles
         val message = selectedMessageText
-        transferService?.let {
-            pendingSendSheet?.dismiss()
+        val service = transferService ?: run {
+            Toast.makeText(this, R.string.service_starting, Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingSendSheet?.dismiss()
+        service.send(files, device, message, concurrent = true)
+        showActiveTransferShortcut()
+        if (sendMode == SendMode.SINGLE_RECIPIENT) {
             clearPendingFiles()
-            it.send(files, device, message)
             openTransferCenterForSend()
-        } ?: Toast.makeText(this, R.string.service_starting, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun verifyDevice(device: RemoteDevice) {
@@ -978,9 +1097,26 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     }
 
     override fun onDevicesChanged(devices: List<RemoteDevice>) {
+        discoveredDevices = devices
         devices.forEach(settings::refreshFavorite)
         deviceAdapter.submitDevices(devices)
-        if (selectedFiles.isEmpty()) statusText.text = if (devices.isEmpty()) getString(R.string.discovery_scanning) else resources.getQuantityString(R.plurals.device_count, devices.size, devices.size)
+        refreshMultiSendState()
+        updateStatusText()
+    }
+
+    private fun updateStatusText() {
+        statusText.text = if (selectedFiles.isNotEmpty()) {
+            val res = if (sendMode == SendMode.MULTIPLE_RECIPIENTS) {
+                R.string.files_selected_multiple
+            } else {
+                R.string.files_selected
+            }
+            getString(res, selectedFiles.size)
+        } else if (discoveredDevices.isEmpty()) {
+            getString(R.string.discovery_scanning)
+        } else {
+            resources.getQuantityString(R.plurals.device_count, discoveredDevices.size, discoveredDevices.size)
+        }
     }
     override fun onDiscoveryError(message: String) { statusText.text = getString(R.string.discovery_error, message) }
     override fun onIncomingSessionPrepared(sessionId: String, request: IncomingTransferManager.PrepareUploadRequest) {
@@ -1044,7 +1180,10 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         showActiveTransferShortcut()
     }
     override fun onUploadCompleted(names: List<String>) = showActiveTransferShortcut()
-    override fun onUploadError(message: String) = showActiveTransferShortcut()
+    override fun onUploadError(message: String) {
+        showActiveTransferShortcut()
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
     override fun onTransferFinished(message: String) = showActiveTransferShortcut()
 
     override fun onIncomingTransferRequest(request: IncomingTransferManager.PrepareUploadRequest, decide: (IncomingReceiveOptions?) -> Unit) {
@@ -1233,6 +1372,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     private companion object {
         const val KEY_PENDING_SEND_URIS = "pending_send_uris"
         const val KEY_PENDING_SEND_MESSAGE = "pending_send_message"
+        const val KEY_SEND_MODE = "send_mode"
         const val FILE_REQUEST = 1001
         const val LEGACY_STORAGE_PERMISSION_REQUEST = 1002
         const val NOTIFICATION_PERMISSION_REQUEST = 1003
@@ -1242,5 +1382,8 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         const val FOLDER_REQUEST = 1007
         const val FAVORITE_MENU_ID = 1008
         const val VERIFY_MENU_ID = 1009
+        const val SEND_MODE_GROUP_ID = 1
+        const val SEND_MODE_SINGLE_ID = 1010
+        const val SEND_MODE_MULTIPLE_ID = 1011
     }
 }
