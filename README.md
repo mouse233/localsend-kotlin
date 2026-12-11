@@ -6,7 +6,7 @@
 
 An unofficial, lightweight native Android LocalSend client written in Kotlin. This project is not affiliated with or endorsed by the official LocalSend project. It aims to interoperate with the official LocalSend clients and provide secure file transfer on local networks, including older Android devices.
 
-> Current stable version: `v1.0.1`
+> Current stable version: `v1.0.2`
 >
 > The core workflow is usable, but compatibility across Android versions, vendor-specific background policies, and long-running transfers still needs more real-device validation.
 
@@ -16,24 +16,11 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
 
 ## Implemented
 
-- LAN device discovery
-  - LocalSend v2 UDP multicast with selectable network interfaces and an IPv4 scan fallback that uses HTTP or HTTPS according to the encryption setting
-- Device information API
-  - Read-only LocalSend v2 `/info` endpoint with the device identity and fingerprint
-- File transfer
-  - Send and receive files, folders, media, text, and clipboard content with multi-file queues, progress, cancellation, configurable receive behavior, and history
-- Secure transfer
-  - HTTPS, certificate-fingerprint identity verification, optional PIN authentication, and SHA-256 checksums
-- Interface and settings
-  - System Default, Simplified Chinese, and English, with English as the fallback for unsupported system languages, plus theme colors, dark mode, device and favorite management, and network/transfer settings
-- Background transfer
-  - Foreground-service transfers with lock-screen support, notifications, and an optional keep-screen-awake mode
-- Quick access
-  - Android Quick Settings tile named LocalSend Kotlin that toggles the background service on Android 7.0 (API 24) and later; it is active while the service or the app is in the foreground
-- Android sharing
-  - Registered as an Android system share target for single files, multiple files, and text content
-- In-app changelog
-  - Open the bundled changelog from Settings. It follows the app's English or Simplified Chinese language setting.
+- **Device discovery**: LocalSend v2 UDP multicast, selectable network interfaces, IPv4 scan fallback, and `/info` device metadata.
+- **File & content transfer**: Send and receive files, folders, media, text, and clipboard items; single- or multiple-recipient sending with per-device progress; Transfer center actions (open, show in folder, share, add to queue, cancel, retry) and receive history.
+- **Security**: HTTPS with certificate-fingerprint verification, optional receive PIN, and SHA-256 checksums.
+- **System integration**: Foreground-service background transfers, Quick Settings tile (Android 7.0+), and system share target support.
+- **Customization**: English and Simplified Chinese UI/changelogs, theme colors, dark mode, favorite devices, and transfer preferences.
 
 ## Not implemented yet
 
@@ -105,9 +92,9 @@ The project can also be opened in Android Studio and run with the `app` configur
 1. Open LocalSend Kotlin on one device and a compatible LocalSend client on the other.
 2. Connect both devices to the same Wi-Fi/LAN and allow network access.
 3. Tap **+** and choose **File** to add files to the send queue.
-4. Tap the target device under **Nearby devices**, or tap **Manual send** and enter the target `IP:port`.
+4. Tap the target device under **Nearby devices**, or switch the **Send mode** button next to Favorites to **Multiple recipients** to send the same queue to multiple devices concurrently (or use **Manual send** with `IP:port`).
 5. Accept the transfer on the receiving device if prompted.
-6. Open **View transfers** to monitor progress or cancel an active transfer. Received files appear in **History** when history is enabled.
+6. Monitor live status and progress directly on device cards or open **View transfers** for per-file progress, cancellation, retry, open, show in folder, share, or re-queue actions. Received files appear in **History** when history is enabled.
 
 **View transfers** opens the Transfer center. Send and receive sessions are sorted by when they started, with the newest first by default. You can change the order in the Transfer center or Settings. **Clear history** removes finished sessions from the Transfer center, including successful, failed, and cancelled sessions. The Transfer center marks an incoming file as failed when its size or checksum does not match.
 
@@ -127,7 +114,7 @@ The implementation covers LocalSend v2 device information, device registration, 
 
 `GET /api/localsend/v2/info` returns `alias`, protocol `version`, optional `deviceModel` and `deviceType`, `fingerprint`, and `download` (`false`, because the browser download API is not implemented). This read-only query requires no receive PIN and does not register the caller. It uses the configured HTTP/HTTPS port; HTTPS retains the server's client-certificate requirement. The fingerprint is the SHA-256 hash of the server certificate in HTTPS mode, or the saved random device identity in HTTP mode. Clients verifying a trusted HTTPS device should compare the actual TLS certificate fingerprint with their saved value.
 
-The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows. Complete conformance to all protocol requirements has yet to be verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`1.0.1`) and the advertised protocol version (`2.0`) are separate values.
+The v2.2 specification below is a reference. The client implements the main v2 discovery and upload workflows. Complete conformance to all protocol requirements has yet to be verified. The browser download API is not implemented and is advertised as `download: false`. The app version (`1.0.2`) and the advertised protocol version (`2.0`) are separate values.
 
 - [LocalSend v2.2 protocol reference](docs/LocalSend-Protocol-v2.2.md)
 - [Original project design notes](docs/LocalSend-Kotlin-PROJECT.md)
@@ -138,7 +125,7 @@ LocalSend Kotlin is licensed under the [Apache License 2.0](LICENSE). Third-part
 
 ## Current limitations
 
-- The main validation environment is Android 16 real devices; older Android versions and additional vendor ROMs still need testing.
+- The main validation environments are Android 16–17 real devices; older Android versions and additional vendor ROMs still need testing.
 - Android 4.4 (API 19) is not currently supported. It may be considered as an experimental target later, but API 21 remains the current minimum because older systems have greater TLS, certificate, storage, and network-compatibility risks.
 - Transfers continue through normal backgrounding and lock-screen use while the foreground service is running. Swiping the app task away intentionally stops the service and active transfers.
 - Resumable transfers are not implemented.

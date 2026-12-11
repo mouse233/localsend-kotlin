@@ -1,0 +1,4 @@
+- Added Multiple recipients send mode alongside Single recipient, with live per-device status and progress bars on the send screen.
+- Added Transfer center file actions (Open, Show in folder, Share, Add to queue) and session-level Show in folder, Add to queue, and Retry.
+- Reused shared SHA-256 checksums across concurrent multi-recipient sends and hardened URI permission and temp-file lifecycle cleanup.
+- Hardened TLS device identity handling, backup exclusions, receive destination creation, and discovery resource cleanup.
