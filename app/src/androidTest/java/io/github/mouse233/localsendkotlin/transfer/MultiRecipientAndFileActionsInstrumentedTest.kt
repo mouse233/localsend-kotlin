@@ -33,6 +33,7 @@ import io.github.mouse233.localsendkotlin.MainActivity
 import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.SettingsActivity
 import io.github.mouse233.localsendkotlin.TransferCenterActivity
+import io.github.mouse233.localsendkotlin.discovery.LocalIdentity
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile.Status
 import io.github.mouse233.localsendkotlin.model.PendingSendFile
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
@@ -41,8 +42,10 @@ import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.hamcrest.CoreMatchers.allOf
 import org.hamcrest.CoreMatchers.not
 import org.junit.After
@@ -384,11 +387,106 @@ class MultiRecipientAndFileActionsInstrumentedTest {
         assertTrue(msfTarget != null && msfTarget.isDownloads && msfTarget.fileDocumentUri == msfDownloadUri)
         assertTrue(TransferFileActions.canShowInFolder(context, msfDownloadUri))
 
+        val tempUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fsample.txt")
         val pickerUri = Uri.parse("content://media/picker/0/com.android.providers.media.photopicker/media/10001")
         assertFalse(TransferFileActions.canShowInFolder(context, pickerUri))
+        assertTrue(TransferFileActions.canShowInFolder(context, tempUri))
 
         val syntheticFileUri = Uri.parse("file:///storage/emulated/0/.transforms/synthetic/picker/0/com.android.providers.media.photopicker/media/10001.jpg")
         assertFalse(TransferFileActions.canShowInFolder(context, syntheticFileUri))
+    }
+
+    @Test
+    fun rapidDuplicateSendToSameActiveDeviceIsRejectedAtServiceLayer() {
+        val prepareEntered = CountDownLatch(1)
+        val prepareGate = CountDownLatch(1)
+        val slowPeer = MockPeer(
+            sessionId = "dup-peer",
+            rejectPrepare = false,
+            prepareEntered = prepareEntered,
+            prepareGate = prepareGate
+        )
+        val outgoingFile = File.createTempFile("dup-guard", ".txt", context.cacheDir).apply { writeText("dup payload") }
+        val uri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", outgoingFile)
+        slowPeer.start()
+        try {
+            withService { service ->
+                val device = RemoteDevice("Dup Peer", "Desktop", "desktop", "fp-dup", "127.0.0.1", slowPeer.listeningPort, "http", true)
+                var firstStarted = false
+                var secondStarted = true
+                instrumentation.runOnMainSync {
+                    firstStarted = service.send(listOf(uri), device, concurrent = true, deduplicateActive = true)
+                    secondStarted = service.send(listOf(uri), device, concurrent = true, deduplicateActive = true)
+                }
+                assertTrue(firstStarted)
+                assertFalse(secondStarted)
+                assertTrue(prepareEntered.await(5, TimeUnit.SECONDS))
+                prepareGate.countDown()
+                awaitStatus(service, "Dup Peer", Status.COMPLETED)
+                assertEquals(1, slowPeer.prepareCallCount.get())
+                instrumentation.runOnMainSync {
+                    service.clearDeviceSendStatuses()
+                    service.clearFinishedTransferSessions()
+                }
+            }
+        } finally {
+            prepareGate.countDown()
+            slowPeer.stop()
+            outgoingFile.delete()
+        }
+    }
+
+    @Test
+    fun concurrentMultiRecipientUploadsReuseSharedSha256() {
+        val originalCreateChecksums = settings.createChecksums()
+        settings.setCreateChecksums(true)
+        val peerA = MockPeer(sessionId = "hash-a", rejectPrepare = false)
+        val peerB = MockPeer(sessionId = "hash-b", rejectPrepare = false)
+        val outgoingFile = File.createTempFile("shared-hash", ".bin", context.cacheDir).apply {
+            writeBytes(ByteArray(128 * 1024) { index -> (index and 0xFF).toByte() })
+        }
+        val uri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", outgoingFile)
+        val uploadClient = UploadClient(context, LocalIdentity(context))
+        peerA.start()
+        peerB.start()
+        try {
+            val deviceA = RemoteDevice("Hash Peer A", "Desktop", "desktop", "fp-ha", "127.0.0.1", peerA.listeningPort, "http", true)
+            val deviceB = RemoteDevice("Hash Peer B", "Desktop", "desktop", "fp-hb", "127.0.0.1", peerB.listeningPort, "http", true)
+            val done = CountDownLatch(2)
+            val errors = CopyOnWriteArrayList<String>()
+            fun listener() = object : UploadClient.Listener {
+                override fun onStatus(message: String) = Unit
+                override fun onPinRequired(device: RemoteDevice, attempt: Int, reply: (String?) -> Unit) = reply(null)
+                override fun onPreparationStarted(sessionId: String, files: List<UploadClient.QueueFile>) = Unit
+                override fun onChecksumProgress(sessionId: String, current: Int, total: Int) = Unit
+                override fun onSessionPrepared(preparationSessionId: String, sessionId: String, files: List<UploadClient.QueueFile>) = Unit
+                override fun onProgress(sessionId: String, fileId: String, fileName: String, fileIndex: Int, fileCount: Int, sent: Long, total: Long, totalSent: Long, totalBytes: Long) = Unit
+                override fun onFileCompleted(sessionId: String, fileId: String) = Unit
+                override fun onCompleted(names: List<String>) = done.countDown()
+                override fun onCancelled() = done.countDown()
+                override fun onError(message: String) {
+                    errors += message
+                    done.countDown()
+                }
+            }
+            PendingSendRepository.replace(listOf(PendingSendFile(uri, outgoingFile.name, outgoingFile.length(), "application/octet-stream", null)))
+            uploadClient.send(listOf(uri), deviceA, null, listener(), concurrent = true)
+            uploadClient.send(listOf(uri), deviceB, null, listener(), concurrent = true)
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue("Unexpected upload errors: $errors", errors.isEmpty())
+            assertEquals(1, uploadClient.checksumComputationCount.get())
+            assertEquals(1, peerA.capturedChecksums.size)
+            assertEquals(1, peerB.capturedChecksums.size)
+            assertEquals(peerA.capturedChecksums.single(), peerB.capturedChecksums.single())
+            assertTrue(!peerA.capturedChecksums.single().isNullOrBlank())
+        } finally {
+            uploadClient.close()
+            PendingSendRepository.clear()
+            peerA.stop()
+            peerB.stop()
+            outgoingFile.delete()
+            settings.setCreateChecksums(originalCreateChecksums)
+        }
     }
 
     private fun injectDevicesAndAwait(
@@ -490,8 +588,12 @@ class MultiRecipientAndFileActionsInstrumentedTest {
         private val uploadEntered: CountDownLatch? = null,
         private val uploadGate: CountDownLatch? = null
     ) : NanoHTTPD("127.0.0.1", 0) {
+        val prepareCallCount = AtomicInteger(0)
+        val capturedChecksums = CopyOnWriteArrayList<String?>()
+
         override fun serve(session: IHTTPSession): Response = when (session.uri) {
             LocalSendProtocol.PREPARE_UPLOAD_PATH -> {
+                prepareCallCount.incrementAndGet()
                 prepareEntered?.countDown()
                 prepareGate?.await(10, TimeUnit.SECONDS)
                 val body = mutableMapOf<String, String>()
@@ -500,8 +602,13 @@ class MultiRecipientAndFileActionsInstrumentedTest {
                     newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Rejected")
                 } else {
                     val gson = Gson()
-                    val fileIds = gson.fromJson(body.getValue("postData"), JsonObject::class.java)
-                        .getAsJsonObject("files").keySet()
+                    val filesObj = gson.fromJson(body.getValue("postData"), JsonObject::class.java)
+                        .getAsJsonObject("files")
+                    val fileIds = filesObj.keySet()
+                    fileIds.forEach { fileId ->
+                        val sha = filesObj.getAsJsonObject(fileId).get("sha256")?.takeUnless { it.isJsonNull }?.asString
+                        capturedChecksums += sha
+                    }
                     val prepared = mapOf("sessionId" to sessionId, "files" to fileIds.associateWith { "token" })
                     newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(prepared))
                 }

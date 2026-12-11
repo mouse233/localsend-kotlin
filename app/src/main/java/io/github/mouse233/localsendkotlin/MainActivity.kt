@@ -226,8 +226,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     private fun handleShareIntent(intent: Intent?) {
         val sharedContent = intent?.let(ShareIntentParser::parse) ?: return
         if (sharedContent.uris.isNotEmpty()) {
-            persistReadPermissions(sharedContent.uris)
-            setSelectedFiles(sharedContent.uris, sharedContent.text)
+            persistAndSelectFiles(sharedContent.uris, sharedContent.text)
         } else {
             sharedContent.text?.let(::createOutgoingText)
         }
@@ -307,26 +306,38 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
                 data?.clipData?.let { clips -> for (index in 0 until clips.itemCount) add(clips.getItemAt(index).uri) }
                     ?: data?.data?.let(::add)
             }
-            persistReadPermissions(files)
-            setSelectedFiles(files)
+            persistAndSelectFiles(files)
             return
         }
         if (requestCode == FOLDER_REQUEST && resultCode == RESULT_OK) {
             val treeUri = data?.data ?: return
-            SendResourceStore.persistTreePermission(this, treeUri)
+            val scanLeaseId = "folder-scan-${UUID.randomUUID()}"
+            SendResourceStore.persistTreePermission(this, treeUri, scanLeaseId)
             statusText.text = getString(R.string.content_action_folder_scanning)
             contentExecutor.execute {
+                var postedRelease = false
                 try {
                     val files = collectFolderFiles(treeUri)
                     mainHandler.post {
-                        if (files.isEmpty()) {
-                            Toast.makeText(this, R.string.content_action_folder_empty, Toast.LENGTH_SHORT).show()
-                        } else {
-                            setSelectedFiles(files)
+                        try {
+                            if (!isFinishing && !isDestroyed) {
+                                if (files.isEmpty()) {
+                                    Toast.makeText(this, R.string.content_action_folder_empty, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    setSelectedFiles(files)
+                                }
+                            }
+                        } finally {
+                            SendResourceStore.releaseLease(applicationContext, scanLeaseId)
                         }
                     }
+                    postedRelease = true
                 } catch (_: Exception) {
                     mainHandler.post { Toast.makeText(this, R.string.content_action_folder_failed, Toast.LENGTH_SHORT).show() }
+                } finally {
+                    if (!postedRelease) {
+                        SendResourceStore.releaseLease(applicationContext, scanLeaseId)
+                    }
                 }
             }
         }
@@ -546,8 +557,14 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         if (settings.openTransferCenterWhenSending()) openTransferCenter()
     }
 
-    private fun persistReadPermissions(uris: List<Uri>) {
-        SendResourceStore.persistReadPermissions(this, uris)
+    private fun persistAndSelectFiles(uris: List<Uri>, messageText: String? = null) {
+        val leaseId = "queue-select-${UUID.randomUUID()}"
+        SendResourceStore.persistReadPermissions(this, uris, leaseId)
+        try {
+            setSelectedFiles(uris, messageText)
+        } finally {
+            SendResourceStore.releaseLease(this, leaseId)
+        }
     }
 
     private fun collectFolderFiles(treeUri: Uri): List<Uri> {
@@ -1052,7 +1069,17 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             return
         }
         pendingSendSheet?.dismiss()
-        service.send(files, device, message, concurrent = true)
+        val started = service.send(
+            files,
+            device,
+            message,
+            concurrent = true,
+            deduplicateActive = sendMode == SendMode.MULTIPLE_RECIPIENTS
+        )
+        if (!started) {
+            openTransferCenter()
+            return
+        }
         showActiveTransferShortcut()
         if (sendMode == SendMode.SINGLE_RECIPIENT) {
             clearPendingFiles()

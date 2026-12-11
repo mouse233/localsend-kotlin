@@ -113,6 +113,7 @@ class TransferService : Service(), DiscoveryListener {
     private val multiRecipientLock = Any()
     private val multiRecipientStatuses = LinkedHashMap<String, DeviceSendStatus>()
     private val multiRecipientTokens = LinkedHashMap<String, String>()
+    private val multiRecipientActivePayloads = LinkedHashMap<String, OutgoingPayloadKey>()
     private val incomingProgressGates = LinkedHashMap<String, ProgressGate>()
     private val notificationProgressGate = ProgressGate()
 
@@ -263,22 +264,37 @@ class TransferService : Service(), DiscoveryListener {
         uris: List<Uri>,
         device: RemoteDevice,
         messageText: String? = null,
-        concurrent: Boolean = false
-    ) {
-        if (serviceDestroyed || uris.isEmpty()) return
+        concurrent: Boolean = false,
+        deduplicateActive: Boolean = false
+    ): Boolean {
+        if (serviceDestroyed || uris.isEmpty()) return false
         val key = device.selectionKey()
+        val payloadKey = OutgoingPayloadKey(uris.map { it.toString() }, messageText)
         val token = "send-${UUID.randomUUID()}"
         val sequence = sessionSequence.incrementAndGet()
         val startedAtMillis = System.currentTimeMillis()
         val leaseId = "outgoing-lease-${UUID.randomUUID()}"
         SendResourceStore.acquireLease(leaseId, uris)
-        synchronized(multiRecipientLock) {
-            multiRecipientTokens[key] = token
-            multiRecipientStatuses[key] = DeviceSendStatus(
-                sessionId = null,
-                state = DeviceSendStatus.State.PREPARING,
-                message = text(R.string.send_status_preparing)
-            )
+        val duplicate = synchronized(multiRecipientLock) {
+            val existing = multiRecipientStatuses[key]
+            if (existing?.state?.isActive == true &&
+                (deduplicateActive || multiRecipientActivePayloads[key] == payloadKey)
+            ) {
+                true
+            } else {
+                multiRecipientTokens[key] = token
+                multiRecipientActivePayloads[key] = payloadKey
+                multiRecipientStatuses[key] = DeviceSendStatus(
+                    sessionId = null,
+                    state = DeviceSendStatus.State.PREPARING,
+                    message = text(R.string.send_status_preparing)
+                )
+                false
+            }
+        }
+        if (duplicate) {
+            SendResourceStore.releaseLease(this, leaseId)
+            return false
         }
         notifyDeviceSendStatuses()
         val listener = createOutgoingListener(
@@ -292,6 +308,7 @@ class TransferService : Service(), DiscoveryListener {
             multiRecipientToken = token
         )
         uploadClient.send(uris, device, messageText, listener, concurrent = concurrent)
+        return true
     }
 
     fun clearDeviceSendStatuses() {
@@ -299,6 +316,7 @@ class TransferService : Service(), DiscoveryListener {
             val nonEmpty = multiRecipientStatuses.isNotEmpty() || multiRecipientTokens.isNotEmpty()
             multiRecipientStatuses.clear()
             multiRecipientTokens.clear()
+            multiRecipientActivePayloads.clear()
             nonEmpty
         }
         if (hadEntries) notifyDeviceSendStatuses()
@@ -313,6 +331,7 @@ class TransferService : Service(), DiscoveryListener {
                 if (!status.state.isActive) {
                     iterator.remove()
                     multiRecipientTokens.remove(key)
+                    multiRecipientActivePayloads.remove(key)
                     removed = true
                 }
             }
@@ -333,6 +352,9 @@ class TransferService : Service(), DiscoveryListener {
         val updated = synchronized(multiRecipientLock) {
             if (multiRecipientTokens[key] != token) return@synchronized false
             multiRecipientStatuses[key] = status
+            if (!status.state.isActive) {
+                multiRecipientActivePayloads.remove(key)
+            }
             true
         }
         if (updated) notifyDeviceSendStatuses()
@@ -662,6 +684,7 @@ class TransferService : Service(), DiscoveryListener {
                 if (!status.state.isActive && (key !in currentKeys || key !in previousKeys)) {
                     iterator.remove()
                     multiRecipientTokens.remove(key)
+                    multiRecipientActivePayloads.remove(key)
                     changed = true
                 }
             }
@@ -890,6 +913,7 @@ class TransferService : Service(), DiscoveryListener {
         synchronized(multiRecipientLock) {
             multiRecipientStatuses.clear()
             multiRecipientTokens.clear()
+            multiRecipientActivePayloads.clear()
         }
         SendResourceStore.releaseAllLeases(this)
     }
@@ -1230,6 +1254,11 @@ class TransferService : Service(), DiscoveryListener {
     private data class PendingIncoming(
         val request: IncomingTransferManager.PrepareUploadRequest,
         val decide: (IncomingReceiveOptions?) -> Unit
+    )
+
+    private data class OutgoingPayloadKey(
+        val uriStrings: List<String>,
+        val messageText: String?
     )
 
     private data class OutgoingTarget(

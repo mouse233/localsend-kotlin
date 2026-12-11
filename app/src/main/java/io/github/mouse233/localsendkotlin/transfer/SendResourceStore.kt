@@ -131,6 +131,9 @@ internal class SendLeaseTracker {
 object SendResourceStore {
     private const val TEMP_DIR_NAME = "send_temp"
     private const val STALE_TEMP_AGE_MS = 12L * 60L * 60L * 1000L
+    // Serializes pending queue snapshots, lease checks, permission grants, and cleanup actions
+    // so concurrent folder scans or selections cannot be pruned mid-operation.
+    private val resourceLock = Any()
     private val tracker = SendLeaseTracker()
 
     fun tempDir(context: Context): File = File(context.applicationContext.cacheDir, TEMP_DIR_NAME).apply { mkdirs() }
@@ -140,8 +143,10 @@ object SendResourceStore {
         val file = File(tempDir(appContext), "message_${UUID.randomUUID()}.txt")
         file.writeText(text, Charsets.UTF_8)
         val uri = FileProvider.getUriForFile(appContext, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
-        tracker.registerTempFile(uri.toString(), file.absolutePath)
-        leaseId?.let { tracker.acquireLease(it, listOf(uri.toString())) }
+        synchronized(resourceLock) {
+            tracker.registerTempFile(uri.toString(), file.absolutePath)
+            leaseId?.let { tracker.acquireLease(it, listOf(uri.toString())) }
+        }
         return uri
     }
 
@@ -158,19 +163,23 @@ object SendResourceStore {
             FileOutputStream(file).use { output -> input.copyTo(output) }
         } ?: throw IllegalStateException(appContext.getString(R.string.upload_cannot_read_file))
         val uri = FileProvider.getUriForFile(appContext, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
-        tracker.registerTempFile(uri.toString(), file.absolutePath)
-        leaseId?.let { tracker.acquireLease(it, listOf(uri.toString())) }
+        synchronized(resourceLock) {
+            tracker.registerTempFile(uri.toString(), file.absolutePath)
+            leaseId?.let { tracker.acquireLease(it, listOf(uri.toString())) }
+        }
         return uri
     }
 
     fun registerRestoredTempUris(context: Context, uris: List<Uri>) {
         val tempRoot = File(context.applicationContext.cacheDir, TEMP_DIR_NAME)
         val authority = "${BuildConfig.APPLICATION_ID}.fileprovider"
-        uris.forEach { uri ->
-            if (uri.authority == authority && uri.path?.startsWith("/cache/$TEMP_DIR_NAME/") == true) {
-                val fileName = uri.lastPathSegment ?: return@forEach
-                val file = File(tempRoot, fileName)
-                if (file.exists()) tracker.registerTempFile(uri.toString(), file.absolutePath)
+        synchronized(resourceLock) {
+            uris.forEach { uri ->
+                if (uri.authority == authority && uri.path?.startsWith("/cache/$TEMP_DIR_NAME/") == true) {
+                    val fileName = uri.lastPathSegment ?: return@forEach
+                    val file = File(tempRoot, fileName)
+                    if (file.exists()) tracker.registerTempFile(uri.toString(), file.absolutePath)
+                }
             }
         }
     }
@@ -179,63 +188,85 @@ object SendResourceStore {
         uri.authority == "${BuildConfig.APPLICATION_ID}.fileprovider" &&
             uri.path?.startsWith("/cache/") == true
 
-    fun persistReadPermissions(context: Context, uris: List<Uri>) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return
-        val appContext = context.applicationContext
-        val resolver = appContext.contentResolver
-        val existing = runCatching {
-            resolver.persistedUriPermissions.filter { it.isReadPermission }.mapTo(HashSet()) { it.uri }
-        }.getOrDefault(emptySet())
-        val protectedReceiveDir = AppSettings(appContext).receiveDirectoryUri()
-        uris.forEach { uri ->
-            if (uri == protectedReceiveDir) return@forEach
-            val alreadyHeld = uri in existing
-            try {
-                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (!alreadyHeld) tracker.registerOwnedFilePermission(uri.toString())
-            } catch (_: Exception) {
-                // Non-persistable URIs (e.g. Photo Picker, ACTION_GET_CONTENT, or FileProvider) are fine.
+    fun persistReadPermissions(context: Context, uris: List<Uri>, leaseId: String? = null) {
+        synchronized(resourceLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                val appContext = context.applicationContext
+                val resolver = appContext.contentResolver
+                val existing = runCatching {
+                    resolver.persistedUriPermissions.filter { it.isReadPermission }.mapTo(HashSet()) { it.uri }
+                }.getOrDefault(emptySet())
+                val protectedReceiveDir = AppSettings(appContext).receiveDirectoryUri()
+                uris.forEach { uri ->
+                    if (uri == protectedReceiveDir) return@forEach
+                    val alreadyHeld = uri in existing
+                    try {
+                        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (!alreadyHeld) tracker.registerOwnedFilePermission(uri.toString())
+                    } catch (_: Exception) {
+                        // Non-persistable URIs (e.g. Photo Picker, ACTION_GET_CONTENT, or FileProvider) are fine.
+                    }
+                }
             }
+            leaseId?.let { tracker.acquireLease(it, uris.map { uri -> uri.toString() }) }
         }
     }
 
-    fun persistTreePermission(context: Context, treeUri: Uri) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
-        val appContext = context.applicationContext
-        val resolver = appContext.contentResolver
-        val protectedReceiveDir = AppSettings(appContext).receiveDirectoryUri()
-        val alreadyHeld = runCatching {
-            resolver.persistedUriPermissions.any { it.uri == treeUri && it.isReadPermission }
-        }.getOrDefault(false)
-        try {
-            resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (!alreadyHeld && treeUri != protectedReceiveDir) {
-                val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                tracker.registerOwnedTreePermission(treeUri.toString(), treeUri.authority, treeDocId)
+    fun persistTreePermission(context: Context, treeUri: Uri, leaseId: String? = null) {
+        synchronized(resourceLock) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val appContext = context.applicationContext
+                val resolver = appContext.contentResolver
+                val protectedReceiveDir = AppSettings(appContext).receiveDirectoryUri()
+                val alreadyHeld = runCatching {
+                    resolver.persistedUriPermissions.any { it.uri == treeUri && it.isReadPermission }
+                }.getOrDefault(false)
+                try {
+                    resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (!alreadyHeld && treeUri != protectedReceiveDir) {
+                        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                        tracker.registerOwnedTreePermission(treeUri.toString(), treeUri.authority, treeDocId)
+                    }
+                } catch (_: Exception) {
+                }
             }
-        } catch (_: Exception) {
+            leaseId?.let { tracker.acquireLease(it, listOf(treeUri.toString())) }
         }
     }
 
     fun acquireLease(leaseId: String, uris: List<Uri>) {
-        tracker.acquireLease(leaseId, uris.map { it.toString() })
+        synchronized(resourceLock) {
+            tracker.acquireLease(leaseId, uris.map { it.toString() })
+        }
     }
 
     fun updateLease(leaseId: String, uris: List<Uri>) {
-        tracker.updateLease(leaseId, uris.map { it.toString() })
+        synchronized(resourceLock) {
+            tracker.updateLease(leaseId, uris.map { it.toString() })
+        }
     }
 
     fun releaseLease(context: Context, leaseId: String) {
-        tracker.releaseLease(leaseId)
-        pruneUnused(context)
+        synchronized(resourceLock) {
+            tracker.releaseLease(leaseId)
+            pruneUnusedLocked(context)
+        }
     }
 
     fun releaseAllLeases(context: Context) {
-        tracker.clearAllLeases()
-        pruneUnused(context)
+        synchronized(resourceLock) {
+            tracker.clearAllLeases()
+            pruneUnusedLocked(context)
+        }
     }
 
     fun pruneUnused(context: Context) {
+        synchronized(resourceLock) {
+            pruneUnusedLocked(context)
+        }
+    }
+
+    private fun pruneUnusedLocked(context: Context) {
         val appContext = context.applicationContext
         val pendingKeys = PendingSendRepository.uriStrings()
         tracker.drainUnreferencedTempFiles(pendingKeys).forEach { path ->
@@ -272,15 +303,17 @@ object SendResourceStore {
         val appContext = context.applicationContext
         val dir = File(appContext.cacheDir, TEMP_DIR_NAME)
         if (!dir.isDirectory) return
-        val referenced = tracker.referencedKeys(PendingSendRepository.uriStrings())
         val cutoff = System.currentTimeMillis() - maxAgeMs
-        dir.listFiles()?.forEach { file ->
-            if (!file.isFile) return@forEach
-            val uriKey = runCatching {
-                FileProvider.getUriForFile(appContext, "${BuildConfig.APPLICATION_ID}.fileprovider", file).toString()
-            }.getOrNull()
-            if (uriKey !in referenced && file.lastModified() < cutoff) {
-                runCatching { file.delete() }
+        synchronized(resourceLock) {
+            val referenced = tracker.referencedKeys(PendingSendRepository.uriStrings())
+            dir.listFiles()?.forEach { file ->
+                if (!file.isFile) return@forEach
+                val uriKey = runCatching {
+                    FileProvider.getUriForFile(appContext, "${BuildConfig.APPLICATION_ID}.fileprovider", file).toString()
+                }.getOrNull()
+                if (uriKey !in referenced && file.lastModified() < cutoff) {
+                    runCatching { file.delete() }
+                }
             }
         }
     }

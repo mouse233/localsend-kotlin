@@ -60,4 +60,29 @@ class SendLeaseTrackerTest {
         assertEquals(listOf(sendFile), tracker.drainUnreferencedFilePermissions(emptySet(), setOf(receiveTree)))
         assertEquals(listOf(sendTree), tracker.drainUnreferencedTreePermissions(emptySet(), setOf(receiveTree), resolveTree))
     }
+
+    @Test
+    fun scanLeaseProtectsTreePermissionUntilScanResultsEnterPendingQueue() {
+        val tracker = SendLeaseTracker()
+        val sendTree = "content://com.android.externalstorage.documents/tree/primary%3AScanDir"
+        val childUri = "content://com.android.externalstorage.documents/tree/primary%3AScanDir/document/primary%3AScanDir%2Fitem.png"
+        val resolveTree: (String) -> SendLeaseTracker.TreeDescriptor? = { key ->
+            when (key) {
+                sendTree, childUri -> SendLeaseTracker.TreeDescriptor("com.android.externalstorage.documents", "primary:ScanDir")
+                else -> null
+            }
+        }
+        tracker.registerOwnedTreePermission(sendTree, "com.android.externalstorage.documents", "primary:ScanDir")
+        tracker.acquireLease("folder-scan-1", listOf(sendTree))
+
+        // Even while PendingSendRepository is still empty during scanning, another prune must not drop sendTree.
+        assertTrue(tracker.drainUnreferencedTreePermissions(emptySet(), emptySet(), resolveTree).isEmpty())
+
+        // Once childUri enters pending queue and scan lease releases, parent tree remains protected.
+        tracker.releaseLease("folder-scan-1")
+        assertTrue(tracker.drainUnreferencedTreePermissions(setOf(childUri), emptySet(), resolveTree).isEmpty())
+
+        // Only after pending queue clears can sendTree be released.
+        assertEquals(listOf(sendTree), tracker.drainUnreferencedTreePermissions(emptySet(), emptySet(), resolveTree))
+    }
 }

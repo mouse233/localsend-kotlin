@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import androidx.annotation.StringRes
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.google.gson.Gson
 import io.github.mouse233.localsendkotlin.discovery.LocalIdentity
@@ -34,6 +35,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.atomic.AtomicInteger
 
 class UploadClient(
     context: Context,
@@ -49,8 +51,19 @@ class UploadClient(
     private val preparationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uploadExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val batchUploadExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_RECIPIENT_UPLOADS)
+    private val checksumExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_CHECKSUM_WORKERS)
     private val cancelExecutor: ExecutorService = Executors.newCachedThreadPool()
     private val pendingTransfers = ConcurrentHashMap<String, PendingTransfer>()
+    private val checksumLock = Any()
+    private val checksumCache = object : LinkedHashMap<ChecksumKey, ChecksumEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ChecksumKey, ChecksumEntry>): Boolean {
+            return size > MAX_CACHED_CHECKSUMS &&
+                eldest.value.latch.count == 0L &&
+                eldest.value.waiters.get() == 0
+        }
+    }
+    @Volatile private var closed = false
+    internal val checksumComputationCount = AtomicInteger(0)
     private val pinPromptLock = Any()
     @Volatile private var currentTransfer: PendingTransfer? = null
 
@@ -73,12 +86,12 @@ class UploadClient(
                 transfer.report { listener.onStatus(text(R.string.upload_preparing_files, uris.size)) }
                 val files = uris.mapIndexed { index, uri ->
                     transfer.report { listener.onStatus(text(R.string.upload_preparing_file, index + 1, uris.size)) }
-                    val file = readFile(uri, messageText.takeIf { uris.size == 1 })
-                    file.copy(id = UUID.randomUUID().toString())
+                    val localFile = readFile(uri, messageText.takeIf { uris.size == 1 })
+                    localFile.copy(info = localFile.info.copy(id = UUID.randomUUID().toString()))
                 }
                 synchronized(transfer) {
                     transfer.checkCancelled()
-                    listener.onPreparationStarted(transfer.id, files.map { it.toQueueFile() })
+                    listener.onPreparationStarted(transfer.id, files.map { it.info.toQueueFile() })
                     val executor = if (concurrent) batchUploadExecutor else uploadExecutor
                     executor.execute { sendPrepared(transfer, files) }
                 }
@@ -88,86 +101,9 @@ class UploadClient(
         }
     }
 
-    /**
-     * Sends one shared file selection to multiple recipients independently with bounded concurrency.
-     * File metadata and SHA-256 checksums are prepared once per batch rather than once per device.
-     */
-    fun sendBatch(uris: List<Uri>, targets: List<BatchTarget>, messageText: String? = null) {
-        if (targets.isEmpty()) return
-        if (targets.size == 1) {
-            val single = targets.single()
-            send(uris, single.device, messageText, single.listener)
-            return
-        }
-        val batch = targets.map { target ->
-            PendingTransfer("preparing-${UUID.randomUUID()}", target.device, target.listener).also {
-                pendingTransfers[it.id] = it
-            }
-        }
-        preparationExecutor.execute {
-            val baseFiles = try {
-                require(uris.isNotEmpty()) { text(R.string.select_file_first) }
-                batch.forEach { transfer ->
-                    if (!transfer.cancelled) {
-                        runCatching {
-                            transfer.report { transfer.listener.onStatus(text(R.string.upload_preparing_files, uris.size)) }
-                        }
-                    }
-                }
-                uris.map { uri -> readFile(uri, messageText.takeIf { uris.size == 1 }) }
-            } catch (exception: Exception) {
-                batch.forEach { transfer -> fail(transfer, exception) }
-                return@execute
-            }
-
-            val perTargetFiles = LinkedHashMap<String, List<FileInfo>>()
-            batch.forEach { transfer ->
-                synchronized(transfer) {
-                    if (transfer.cancelled) return@synchronized
-                    val assigned = baseFiles.map { it.copy(id = UUID.randomUUID().toString()) }
-                    perTargetFiles[transfer.id] = assigned
-                    transfer.listener.onPreparationStarted(transfer.id, assigned.map { it.toQueueFile() })
-                }
-            }
-            if (batch.all { it.cancelled }) return@execute
-
-            val checksummedFiles = if (settings.createChecksums()) {
-                try {
-                    baseFiles.mapIndexed { index, file ->
-                        batch.forEach { transfer ->
-                            synchronized(transfer) {
-                                if (!transfer.cancelled) {
-                                    transfer.listener.onChecksumProgress(transfer.id, index + 1, baseFiles.size)
-                                }
-                            }
-                        }
-                        file.copy(sha256 = sha256(file.uri) { batch.all { it.cancelled } })
-                    }
-                } catch (exception: Exception) {
-                    batch.forEach { transfer -> fail(transfer, exception) }
-                    return@execute
-                }
-            } else {
-                baseFiles
-            }
-
-            batch.forEach { transfer ->
-                val assigned = perTargetFiles[transfer.id] ?: return@forEach
-                val readyFiles = assigned.zip(checksummedFiles) { targetFile, baseFile ->
-                    targetFile.copy(sha256 = baseFile.sha256)
-                }
-                synchronized(transfer) {
-                    if (transfer.cancelled) return@synchronized
-                    batchUploadExecutor.execute { sendPrepared(transfer, readyFiles, checksumsReady = true) }
-                }
-            }
-        }
-    }
-
     private fun sendPrepared(
         transfer: PendingTransfer,
-        filesWithoutChecksums: List<FileInfo>,
-        checksumsReady: Boolean = false
+        filesWithoutChecksums: List<PreparedLocalFile>
     ) {
         val device = transfer.device
         val listener = transfer.listener
@@ -177,13 +113,14 @@ class UploadClient(
                 currentTransfer = transfer
                 listener.onStarted(filesWithoutChecksums.size)
             }
-            val files = if (!checksumsReady && settings.createChecksums()) {
-                filesWithoutChecksums.mapIndexed { index, file ->
+            val files = if (settings.createChecksums()) {
+                filesWithoutChecksums.mapIndexed { index, localFile ->
                     transfer.report { listener.onChecksumProgress(transfer.id, index + 1, filesWithoutChecksums.size) }
-                    file.copy(sha256 = sha256(file.uri) { transfer.cancelled })
+                    val digest = acquireOrComputeSha256(localFile) { transfer.cancelled }
+                    localFile.info.copy(sha256 = digest)
                 }
             } else {
-                filesWithoutChecksums
+                filesWithoutChecksums.map { it.info }
             }
             transfer.report {
                 listener.onAwaitingResponse(transfer.id)
@@ -236,10 +173,15 @@ class UploadClient(
     fun cancelAll() = pendingTransfers.values.toList().forEach { cancelTransfer(it) }
 
     fun close() {
+        closed = true
         cancelAll()
+        synchronized(checksumLock) {
+            checksumCache.clear()
+        }
         preparationExecutor.shutdownNow()
         uploadExecutor.shutdownNow()
         batchUploadExecutor.shutdownNow()
+        checksumExecutor.shutdownNow()
         cancelExecutor.shutdown()
     }
 
@@ -373,17 +315,80 @@ class UploadClient(
         return "${device.protocol}://$formattedHost:${device.port}$path".toHttpUrl()
     }
 
-    private fun readFile(uri: Uri, preview: String? = null): FileInfo {
+    private fun readFile(uri: Uri, preview: String? = null): PreparedLocalFile {
         var name = "shared-file"
         var size = -1L
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) { name = cursor.getString(0) ?: name; size = cursor.getLong(1) }
         }
         if (size < 0) throw IllegalArgumentException(text(R.string.upload_unknown_file_size))
-        return FileInfo("", uri, name, size, resolver.getType(uri) ?: "application/octet-stream", null, preview)
+        val lastModified = runCatching {
+            resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+            }
+        }.getOrNull() ?: -1L
+        val info = FileInfo("", uri, name, size, resolver.getType(uri) ?: "application/octet-stream", null, preview)
+        return PreparedLocalFile(info, lastModified)
+    }
+
+    private fun acquireOrComputeSha256(localFile: PreparedLocalFile, shouldCancel: () -> Boolean): String {
+        val file = localFile.info
+        val key = ChecksumKey(file.uri.toString(), file.size, localFile.lastModified)
+        var entryToCompute: ChecksumEntry? = null
+        val entry = synchronized(checksumLock) {
+            val existing = checksumCache[key]
+            val reusable = existing?.takeIf { it.error == null && (!closed) }
+            if (reusable != null) {
+                reusable.waiters.incrementAndGet()
+                reusable
+            } else {
+                ChecksumEntry().also { created ->
+                    created.waiters.incrementAndGet()
+                    checksumCache[key] = created
+                    entryToCompute = created
+                }
+            }
+        }
+        entryToCompute?.let { created ->
+            try {
+                checksumExecutor.execute {
+                    try {
+                        created.hash = sha256(file.uri) { closed || created.waiters.get() <= 0 }
+                    } catch (exception: Exception) {
+                        created.error = exception
+                    } finally {
+                        created.latch.countDown()
+                        if (created.hash == null) {
+                            synchronized(checksumLock) {
+                                if (checksumCache[key] === created) checksumCache.remove(key)
+                            }
+                        }
+                    }
+                }
+            } catch (rejected: RejectedExecutionException) {
+                created.error = IOException(text(R.string.upload_cancelled), rejected)
+                created.latch.countDown()
+            }
+        }
+        try {
+            while (!entry.latch.await(CHECKSUM_WAIT_POLL_MS, MILLISECONDS)) {
+                if (shouldCancel()) throw IOException(text(R.string.upload_cancelled))
+            }
+            if (shouldCancel()) throw IOException(text(R.string.upload_cancelled))
+            entry.error?.let { throw it }
+            return entry.hash ?: throw IOException(text(R.string.upload_cancelled))
+        } finally {
+            val remaining = entry.waiters.decrementAndGet()
+            if (localFile.lastModified < 0L && remaining == 0 && entry.latch.count == 0L && !PendingSendRepository.contains(file.uri)) {
+                synchronized(checksumLock) {
+                    if (checksumCache[key] === entry) checksumCache.remove(key)
+                }
+            }
+        }
     }
 
     private fun sha256(uri: Uri, shouldCancel: () -> Boolean): String {
+        checksumComputationCount.incrementAndGet()
         val digest = MessageDigest.getInstance("SHA-256")
         resolver.openInputStream(uri)?.use { input ->
             val buffer = ByteArray(BUFFER_SIZE)
@@ -447,7 +452,14 @@ class UploadClient(
 
         fun cancelFromPeer(): Boolean = cancelTransfer(this, notifyPeer = false)
     }
-    data class BatchTarget(val device: RemoteDevice, val listener: Listener)
+    private data class ChecksumKey(val uri: String, val size: Long, val lastModified: Long)
+    private class ChecksumEntry {
+        val latch = CountDownLatch(1)
+        val waiters = AtomicInteger(0)
+        @Volatile var hash: String? = null
+        @Volatile var error: Exception? = null
+    }
+    private data class PreparedLocalFile(val info: FileInfo, val lastModified: Long)
     data class QueueFile(
         val id: String,
         val fileName: String,
@@ -476,6 +488,9 @@ class UploadClient(
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private const val BUFFER_SIZE = 32 * 1024
         private const val MAX_CONCURRENT_RECIPIENT_UPLOADS = 3
+        private const val MAX_CONCURRENT_CHECKSUM_WORKERS = 2
+        private const val MAX_CACHED_CHECKSUMS = 64
+        private const val CHECKSUM_WAIT_POLL_MS = 100L
         private const val MAX_PIN_ATTEMPTS = 3
         private const val PIN_DIALOG_TIMEOUT_MS = 120_000L
         /**
