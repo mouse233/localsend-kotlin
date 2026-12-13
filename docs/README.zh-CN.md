@@ -105,6 +105,7 @@ app/build/outputs/apk/debug/app-debug.apk
 - Android 10（API 29）及以上默认通过 MediaStore 保存到 `Download/LocalSend Kotlin`，无需申请旧版存储权限。
 - Android 5.0 至 Android 9（API 21–28）需授予 `WRITE_EXTERNAL_STORAGE` 权限，才能保存到默认的公共 `Download/LocalSend Kotlin` 目录。
 - 可以在设置中通过系统目录选择器更改接收目录。
+- 文件管理器支持时，传输中心的「在文件夹中显示」会打开文件所在的目录。如果打开失败且能确定目录路径，LocalSend Kotlin 会复制该路径。
 
 ## 协议与安全说明
 
