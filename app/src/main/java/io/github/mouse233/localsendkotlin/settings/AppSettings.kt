@@ -74,6 +74,15 @@ class AppSettings(context: Context) {
         preferences.edit { putBoolean(TRANSFER_OLDEST_FIRST_KEY, order == TransferSortOrder.OLDEST_FIRST) }
     }
 
+    internal fun transferHistoryRetention(): TransferHistoryRetention =
+        TransferHistoryRetention.fromHours(
+            preferences.getLong(TRANSFER_HISTORY_RETENTION_KEY, TransferHistoryRetention.DEFAULT.hours)
+        )
+
+    internal fun setTransferHistoryRetention(retention: TransferHistoryRetention) {
+        preferences.edit { putLong(TRANSFER_HISTORY_RETENTION_KEY, retention.hours) }
+    }
+
     fun themeColor(): String = ThemeColorPreset.fromId(preferences.getString(THEME_COLOR_KEY, null)).id
 
     fun setThemeColor(id: String) {
@@ -309,6 +318,7 @@ class AppSettings(context: Context) {
         const val KEEP_SCREEN_AWAKE_KEY = "keep_screen_awake_during_transfer"
         const val OPEN_TRANSFER_CENTER_WHEN_SENDING_KEY = "open_transfer_center_when_sending"
         const val TRANSFER_OLDEST_FIRST_KEY = "transfer_oldest_first"
+        const val TRANSFER_HISTORY_RETENTION_KEY = "transfer_history_retention_hours"
         const val THEME_COLOR_KEY = "theme_color"
         const val DARK_MODE_KEY = "dark_mode"
         const val LANGUAGE_KEY = "language"
