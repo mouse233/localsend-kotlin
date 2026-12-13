@@ -136,16 +136,21 @@ class TransferService : Service(), DiscoveryListener {
         }
         receiveHistory = ReceiveHistoryStore(this)
         transferHistory = TransferHistoryStore(this)
-        historyWorker.execute {
-            val records = runCatching {
-                transferHistory.list(settings.transferHistoryRetention().cutoff(System.currentTimeMillis()))
-            }.onFailure { Log.w(HISTORY_LOG_TAG, "Could not load transfer history", it) }.getOrDefault(emptyList())
-            mainHandler.post {
-                if (serviceDestroyed || !restorePending) return@post
-                restorePending = false
-                restoredTransfers = records
-                refreshTransferHistory()
-                if (restoredTransfers.isNotEmpty()) notifyListeners { it.onTransferHistoryChanged() }
+        val cutoff = settings.transferHistoryRetention().cutoff(System.currentTimeMillis())
+        if (cutoff == null) {
+            refreshTransferHistory()
+        } else {
+            historyWorker.execute {
+                val records = runCatching { transferHistory.list(cutoff) }
+                    .onFailure { Log.w(HISTORY_LOG_TAG, "Could not load transfer history", it) }
+                    .getOrDefault(emptyList())
+                mainHandler.post {
+                    if (serviceDestroyed || !restorePending) return@post
+                    restorePending = false
+                    restoredTransfers = records
+                    refreshTransferHistory()
+                    if (restoredTransfers.isNotEmpty()) notifyListeners { it.onTransferHistoryChanged() }
+                }
             }
         }
         networkExecutor.execute {
@@ -210,10 +215,7 @@ class TransferService : Service(), DiscoveryListener {
                 removeFinishedTransferSessions(incomingFiles)
                 removeFinishedOutgoingSessions(releasedLeases) { true }
                 historyWorker.execute {
-                    runCatching { transferHistory.clear() }.onFailure {
-                        Log.w(HISTORY_LOG_TAG, "Could not clear transfer history", it)
-                        notifyListeners { listener -> listener.onTransferHistoryClearFailed() }
-                    }
+                    clearSavedTransferHistory()
                     releasedLeases.forEach { SendResourceStore.releaseLease(this, it) }
                 }
             }
@@ -228,6 +230,21 @@ class TransferService : Service(), DiscoveryListener {
     internal fun refreshTransferHistory() {
         if (serviceDestroyed) return
         val cutoff = settings.transferHistoryRetention().cutoff(System.currentTimeMillis())
+        if (cutoff == null) {
+            restorePending = false
+            mainHandler.removeCallbacks(expireTransferHistory)
+            synchronized(incomingFiles) {
+                synchronized(outgoingFiles) {
+                    historyWorker.execute { clearSavedTransferHistory() }
+                }
+            }
+            if (restoredTransfers.isNotEmpty()) {
+                restoredTransfers = emptyList()
+                notifyListeners { it.onTransferHistoryChanged() }
+            }
+            return
+        }
+
         fun expired(files: Collection<ActiveTransferFile>): Boolean =
             files.first().finishedAtMillis?.let { it <= cutoff } == true
 
@@ -252,6 +269,13 @@ class TransferService : Service(), DiscoveryListener {
         scheduleTransferHistoryExpiry()
     }
 
+    private fun clearSavedTransferHistory() {
+        runCatching { transferHistory.clear() }.onFailure {
+            Log.w(HISTORY_LOG_TAG, "Could not clear transfer history", it)
+            notifyListeners { listener -> listener.onTransferHistoryClearFailed() }
+        }
+    }
+
     private fun removeFinishedOutgoingSessions(
         releasedLeases: MutableList<String>,
         shouldRemove: (Collection<ActiveTransferFile>) -> Boolean
@@ -267,18 +291,20 @@ class TransferService : Service(), DiscoveryListener {
         mainHandler.removeCallbacks(expireTransferHistory)
         if (serviceDestroyed) return
         val earliest = transferFilesSnapshot().mapNotNull { it.finishedAtMillis }.minOrNull() ?: return
-        val expiresAt = earliest + settings.transferHistoryRetention().durationMillis
+        val duration = settings.transferHistoryRetention().durationMillis ?: return
+        val expiresAt = earliest + duration
         mainHandler.postDelayed(expireTransferHistory, (expiresAt - System.currentTimeMillis()).coerceAtLeast(0))
     }
 
     /** Call with the session map locked, after the session has reached a terminal state. */
     private fun archiveFinishedSession(files: MutableMap<String, ActiveTransferFile>?) {
         if (serviceDestroyed || files == null || !files.values.isFinishedTransferSession()) return
-        if (files.values.first().finishedAtMillis != null) return
+        if (files.values.first().finishedAtMillis != null || settings.transferHistoryRetention().durationMillis == null) return
         val finishedAt = System.currentTimeMillis()
         files.entries.forEach { entry -> entry.setValue(entry.value.copy(finishedAtMillis = finishedAt)) }
         val snapshot = files.values.toList()
         historyWorker.execute {
+            if (settings.transferHistoryRetention().durationMillis == null) return@execute
             runCatching { transferHistory.add(snapshot, finishedAt) }.onFailure {
                 Log.w(HISTORY_LOG_TAG, "Could not save finished transfer", it)
             }

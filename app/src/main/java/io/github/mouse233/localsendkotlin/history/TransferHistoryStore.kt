@@ -14,8 +14,9 @@ import org.json.JSONObject
 /** Each finished session is saved atomically. Calls are serialized on the history worker. */
 internal class TransferHistoryStore(
     context: Context,
-    databaseName: String = "transfer-history.db"
+    private val databaseName: String = "transfer-history.db"
 ) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 1) {
+    private val appContext = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -123,6 +124,9 @@ internal class TransferHistoryStore(
     }
 
     fun clear() {
-        writableDatabase.delete("sessions", null, null)
+        close()
+        check(!appContext.getDatabasePath(databaseName).exists() || appContext.deleteDatabase(databaseName)) {
+            "Could not delete the transfer history database"
+        }
     }
 }

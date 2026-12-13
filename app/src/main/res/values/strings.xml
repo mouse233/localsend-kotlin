@@ -92,6 +92,7 @@
     <string name="send_again_unavailable">No files from this transfer are available</string>
     <string name="notification_uploading_multiple">Sending files (%1$d recipients)</string>
     <string name="transfer_history_retention">Keep transfer records</string>
+    <string name="transfer_history_service_only">This run only</string>
     <string name="transfer_history_one_hour">1 hour</string>
     <string name="transfer_history_one_day">24 hours</string>
     <string name="transfer_history_one_week">7 days</string>

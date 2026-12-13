@@ -521,6 +521,7 @@ class SettingsActivity : LocalizedActivity() {
 
     private val TransferHistoryRetention.labelRes: Int
         get() = when (this) {
+            TransferHistoryRetention.SERVICE_ONLY -> R.string.transfer_history_service_only
             TransferHistoryRetention.ONE_HOUR -> R.string.transfer_history_one_hour
             TransferHistoryRetention.ONE_DAY -> R.string.transfer_history_one_day
             TransferHistoryRetention.ONE_WEEK -> R.string.transfer_history_one_week

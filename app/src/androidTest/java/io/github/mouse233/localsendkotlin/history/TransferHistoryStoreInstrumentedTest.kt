@@ -13,6 +13,7 @@ import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.model.groupTransferSessions
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -69,7 +70,10 @@ class TransferHistoryStoreInstrumentedTest {
             assertEquals(listOf("c"), store.list(0).map { it.fileId })
             store.clear()
         }
+        assertFalse(context.getDatabasePath(testDatabase).exists())
         withStore { store ->
+            store.clear()
+            assertFalse(context.getDatabasePath(testDatabase).exists())
             assertTrue(store.list(0).isEmpty())
         }
     }

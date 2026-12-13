@@ -38,11 +38,13 @@ class AppSettingsTest {
     }
 
     @Test
-    fun transferHistoryRetentionDefaultsToOneWeekAndPersistsSelection() {
+    fun transferHistoryRetentionDefaultsToServiceOnlyAndPersistsSelection() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals(TransferHistoryRetention.ONE_WEEK, AppSettings(context).transferHistoryRetention())
+        assertEquals(TransferHistoryRetention.SERVICE_ONLY, AppSettings(context).transferHistoryRetention())
         AppSettings(context).setTransferHistoryRetention(TransferHistoryRetention.ONE_HOUR)
         assertEquals(TransferHistoryRetention.ONE_HOUR, AppSettings(context).transferHistoryRetention())
+        AppSettings(context).setTransferHistoryRetention(TransferHistoryRetention.SERVICE_ONLY)
+        assertEquals(TransferHistoryRetention.SERVICE_ONLY, AppSettings(context).transferHistoryRetention())
     }
 
     @Test
