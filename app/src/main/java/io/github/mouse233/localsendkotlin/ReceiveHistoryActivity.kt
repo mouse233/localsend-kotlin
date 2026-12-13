@@ -134,21 +134,32 @@ class ReceiveHistoryActivity : LocalizedActivity() {
 
     private fun openDirectory() {
         val selectedTree = settings.receiveDirectoryUri()
-        val localDirectory = selectedTree?.let(::primaryExternalDirectory) ?: defaultDirectory()
-        val treeDocumentUri = selectedTree?.let { tree ->
+        val localDirectory = if (selectedTree == null) defaultDirectory() else primaryExternalDirectory(selectedTree)
+        val directoryUri = selectedTree?.let { tree ->
             // SAF destinations are already content URIs. Convert the tree URI
             // to its document URI, matching LocalSend's Android implementation.
             DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        }
+        } ?: defaultDirectoryDocumentUri()
         val target = TransferFileActions.FolderTarget(
             localDirectory = localDirectory,
-            documentUri = treeDocumentUri ?: defaultDirectoryDocumentUri(),
-            initialTreeUri = selectedTree ?: treeDocumentUri ?: defaultDirectoryDocumentUri(),
+            documentUri = directoryUri,
+            initialTreeUri = directoryUri,
             isDownloads = selectedTree == null
         )
-        val result = TransferFileActions.openFolderTarget(this, target)
-        if (result is TransferFileActions.ActionResult.Failure) {
-            Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
+        databaseExecutor.execute {
+            val defaultFolderAvailable = if (selectedTree == null && localDirectory != null) {
+                runCatching { localDirectory.isDirectory || localDirectory.mkdirs() }.getOrDefault(false)
+            } else true
+            val launch = TransferFileActions.prepareFolderLaunch(
+                this, if (defaultFolderAvailable) target else TransferFileActions.FolderTarget(isDownloads = true)
+            )
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val result = TransferFileActions.openFolderTarget(this, launch)
+                if (result is TransferFileActions.ActionResult.Failure) {
+                    Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -159,7 +170,7 @@ class ReceiveHistoryActivity : LocalizedActivity() {
 
     private fun primaryExternalDirectory(treeUri: Uri): File? = try {
         val treeId = DocumentsContract.getTreeDocumentId(treeUri)
-        if (treeId.startsWith("primary:")) {
+        if (treeUri.authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY && treeId.startsWith("primary:")) {
             File(
                 Environment.getExternalStorageDirectory(),
                 treeId.removePrefix("primary:")

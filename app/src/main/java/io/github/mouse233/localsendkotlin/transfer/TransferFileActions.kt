@@ -2,11 +2,13 @@ package io.github.mouse233.localsendkotlin.transfer
 
 import android.app.DownloadManager
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -48,6 +50,8 @@ internal object TransferFileActions {
         val fileDocumentUri: Uri? = null,
         val isDownloads: Boolean = false
     )
+
+    data class FolderLaunch(val target: FolderTarget, val localUri: Uri?)
 
     fun checkReadable(
         context: Context,
@@ -190,10 +194,34 @@ internal object TransferFileActions {
         }
     }
 
+    /**
+     * Cheap check for list rows and menus, called during view binding. It only inspects the URI;
+     * ContentResolver queries stay in [resolveFolderTarget], which runs when the user taps.
+     */
     fun canShowInFolder(context: Context, uri: Uri): Boolean {
         if (SendResourceStore.isAppCacheUri(uri)) return false
-        return resolveFolderTarget(context, uri) != null
+        val authority = uri.authority.orEmpty()
+        val path = uri.path.orEmpty()
+        if (isPhotoPickerUri(authority, path)) return false
+        return when {
+            uri.scheme == "file" -> !isCachePath(context, path)
+            authority == "${BuildConfig.APPLICATION_ID}.fileprovider" -> path.startsWith("/external-path/")
+            authority == MediaStore.AUTHORITY -> true
+            uri.scheme == "content" && isTreeUriCompat(uri) -> hasDocumentSegment(uri)
+            authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY ->
+                hasDocumentSegment(uri) && DocumentsContract.isDocumentUri(context, uri)
+            authority == MEDIA_DOCUMENTS_AUTHORITY || authority == DOWNLOADS_DOCUMENTS_AUTHORITY ->
+                hasDocumentSegment(uri) && DocumentsContract.isDocumentUri(context, uri)
+            else -> false
+        }
     }
+
+    private fun isCachePath(context: Context, path: String): Boolean {
+        val cachePath = context.cacheDir.absolutePath.trimEnd('/')
+        return path.trimEnd('/') == cachePath || path.startsWith("$cachePath/")
+    }
+
+    private fun hasDocumentSegment(uri: Uri): Boolean = uri.pathSegments.contains("document")
 
     fun showInFolder(
         context: Context,
@@ -205,7 +233,7 @@ internal object TransferFileActions {
         if (access is FileAccessResult.PermissionDenied) return ActionResult.Failure(R.string.file_access_permission_lost)
         if (access is FileAccessResult.NotFound) return ActionResult.Failure(R.string.file_no_longer_exists)
         val target = resolveFolderTarget(context, uri) ?: return ActionResult.Failure(R.string.open_directory_failed)
-        return openFolderTarget(context, target)
+        return openFolderTarget(context, prepareFolderLaunch(context, target))
     }
 
     @Suppress("DEPRECATION")
@@ -215,8 +243,7 @@ internal object TransferFileActions {
         if (isPhotoPickerUri(authority, uri.path)) return null
         if (uri.scheme == "file") {
             val path = uri.path?.takeIf { it.isNotBlank() } ?: return null
-            val cachePath = context.cacheDir.absolutePath.trimEnd('/')
-            if (path == cachePath || path.startsWith("$cachePath/")) return null
+            if (isCachePath(context, path)) return null
             return resolveLocalPathToFolderTarget(path)
         }
         if (authority == "${BuildConfig.APPLICATION_ID}.fileprovider") {
@@ -247,15 +274,14 @@ internal object TransferFileActions {
                 val docId = DocumentsContract.getDocumentId(uri)
                 val parentDocId = parentDocumentId(docId, treeId)
                 val fileDocUri = DocumentsContract.buildDocumentUriUsingTree(uri, docId)
+                val treeDocUri = DocumentsContract.buildDocumentUriUsingTree(uri, parentDocId)
                 if (authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY && parentDocId.startsWith("primary:")) {
-                    val fileName = docId.substringAfterLast('/', "").substringAfterLast(':', "").takeIf { it.isNotEmpty() }
                     externalStorageTarget(
                         parentDocId.removePrefix("primary:").trim('/'),
-                        fileName,
-                        explicitFileDocUri = DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY, docId)
-                    )
+                        documentFileName(docId),
+                        explicitFileDocUri = fileDocUri
+                    ).copy(documentUri = treeDocUri)
                 } else {
-                    val treeDocUri = DocumentsContract.buildDocumentUriUsingTree(uri, parentDocId)
                     FolderTarget(documentUri = treeDocUri, initialTreeUri = fileDocUri, fileDocumentUri = fileDocUri)
                 }
             }.getOrNull()
@@ -270,6 +296,15 @@ internal object TransferFileActions {
                         val parentRel = rel.substringBeforeLast('/', "")
                         val fileName = rel.substringAfterLast('/', "").takeIf { it.isNotEmpty() }
                         externalStorageTarget(parentRel, fileName, explicitFileDocUri = uri)
+                    }
+                    authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY && docId.contains(':') -> {
+                        // A folder outside the primary volume, such as an SD card ("1234-5678:Download").
+                        storageVolumeTarget(
+                            authority,
+                            parentDocumentId(docId, rootDocumentId(docId)),
+                            documentFileName(docId),
+                            explicitFileDocUri = uri
+                        )
                     }
                     authority == MEDIA_DOCUMENTS_AUTHORITY -> {
                         resolveMediaDocumentUri(context, uri, docId)
@@ -313,14 +348,14 @@ internal object TransferFileActions {
         if (docId.startsWith("raw:")) {
             val rawPath = docId.removePrefix("raw:")
             resolveLocalPathToFolderTarget(rawPath)?.let { target ->
-                return target.copy(fileDocumentUri = uri, isDownloads = true)
+                return target.copy(fileDocumentUri = uri)
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val mediaUri = runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull()
             if (mediaUri != null) {
                 resolveMediaUriToFolderTarget(context, mediaUri, explicitFileDocUri = uri)?.let { target ->
-                    return target.copy(isDownloads = true)
+                    return target
                 }
             }
         }
@@ -332,7 +367,7 @@ internal object TransferFileActions {
                 selection = "${MediaStore.MediaColumns._ID} = ?",
                 selectionArgs = arrayOf(numericId),
                 explicitFileDocUri = uri
-            )?.let { target -> return target.copy(isDownloads = true) }
+            )?.let { return it }
         }
         val downloadsDirDocUri = DocumentsContract.buildDocumentUri(
             EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY,
@@ -367,7 +402,12 @@ internal object TransferFileActions {
         explicitFileDocUri: Uri?
     ): FolderTarget? {
         val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA)
+            arrayOf(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.VOLUME_NAME
+            )
         } else {
             arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA)
         }
@@ -377,10 +417,28 @@ internal object TransferFileActions {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                     val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val volumeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
                     val relPath = if (relIdx >= 0 && !cursor.isNull(relIdx)) cursor.getString(relIdx) else null
                     val displayName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx) else null
+                    val volume = if (volumeIdx >= 0 && !cursor.isNull(volumeIdx)) cursor.getString(volumeIdx) else null
                     if (!relPath.isNullOrBlank() && !isSyntheticPickerPath(relPath)) {
-                        return@use externalStorageTarget(relPath.trim('/'), displayName, explicitFileDocUri)
+                        if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) {
+                            return@use externalStorageTarget(relPath.trim('/'), displayName, explicitFileDocUri)
+                        }
+                        val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                        val volumeId = storageManager?.storageVolumes?.firstNotNullOfOrNull { storageVolume ->
+                            storageVolume.uuid?.takeIf { it.equals(volume, ignoreCase = true) }
+                        }
+                        if (volumeId != null) {
+                            // RELATIVE_PATH is relative to the file's volume, e.g. an SD card,
+                            // not to the primary storage that "primary:" document IDs describe.
+                            return@use storageVolumeTarget(
+                                authority = EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY,
+                                directoryDocumentId = "$volumeId:${relPath.trim('/')}",
+                                fileName = displayName,
+                                explicitFileDocUri = explicitFileDocUri
+                            )
+                        }
                     }
                 }
                 val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
@@ -399,16 +457,44 @@ internal object TransferFileActions {
         if (isSyntheticPickerPath(path)) return null
         val file = File(path)
         val parent = file.parentFile ?: return null
-        val rootPath = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        val parentDocumentId = externalStorageDocumentId(parent.absolutePath, Environment.getExternalStorageDirectory().absolutePath)
+            ?: return FolderTarget(localDirectory = parent)
+        return storageVolumeTarget(
+            authority = EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY,
+            directoryDocumentId = parentDocumentId,
+            fileName = file.name.takeIf { it.isNotEmpty() },
+            localDirectory = if (parentDocumentId.startsWith("primary:")) parent else null
+        )
+    }
+
+    /**
+     * Storage Access Framework document ID of the directory at [path]: "primary:…" under
+     * [primaryRoot], "<volume UUID>:…" on removable storage mounted at /storage/<UUID>, or null
+     * when no storage volume exposes that path.
+     */
+    internal fun externalStorageDocumentId(path: String, primaryRoot: String): String? {
+        val directory = path.trimEnd('/')
+        val root = primaryRoot.trimEnd('/')
+        fun documentId(volume: String, base: String): String {
+            val relative = directory.removePrefix(base).trim('/')
+            return if (relative.isEmpty()) "$volume:" else "$volume:$relative"
+        }
         return when {
-            parent.absolutePath == rootPath -> externalStorageTarget("", file.name)
-            parent.absolutePath.startsWith("$rootPath/") -> {
-                val rel = parent.absolutePath.removePrefix("$rootPath/").trim('/')
-                externalStorageTarget(rel, file.name)
+            directory == root || directory.startsWith("$root/") -> documentId("primary", root)
+            directory.startsWith("/storage/") -> {
+                val volume = directory.removePrefix("/storage/").substringBefore('/')
+                // /storage/emulated and /storage/self are other views of the primary volume.
+                if (volume.isEmpty() || volume == "emulated" || volume == "self") null else documentId(volume, "/storage/$volume")
             }
-            else -> FolderTarget(localDirectory = parent)
+            else -> null
         }
     }
+
+    /** File name part of a Storage Access Framework document ID such as "primary:Download/a.txt". */
+    internal fun documentFileName(docId: String): String? =
+        docId.substringAfter(':').substringAfterLast('/').takeIf { it.isNotEmpty() }
+
+    private fun rootDocumentId(docId: String): String = "${docId.substringBefore(':', "")}:"
 
     internal fun isSyntheticPickerPath(path: String?): Boolean {
         if (path.isNullOrBlank()) return false
@@ -429,20 +515,40 @@ internal object TransferFileActions {
     ): FolderTarget {
         val cleanRel = relativeDirectory.trim('/')
         val root = Environment.getExternalStorageDirectory()
-        val dir = if (cleanRel.isEmpty()) root else File(root, cleanRel)
-        val docId = if (cleanRel.isEmpty()) "primary:" else "primary:$cleanRel"
-        val docUri = DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY, docId)
+        return storageVolumeTarget(
+            authority = EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY,
+            directoryDocumentId = if (cleanRel.isEmpty()) "primary:" else "primary:$cleanRel",
+            fileName = fileName,
+            explicitFileDocUri = explicitFileDocUri,
+            localDirectory = if (cleanRel.isEmpty()) root else File(root, cleanRel)
+        )
+    }
+
+    /**
+     * A folder addressed by a Storage Access Framework document ID ("primary:Download" or
+     * "1234-5678:Download" on an SD card). [localDirectory] is only set where the app can reach
+     * the folder as a file, i.e. on the primary volume.
+     */
+    private fun storageVolumeTarget(
+        authority: String,
+        directoryDocumentId: String,
+        fileName: String?,
+        explicitFileDocUri: Uri? = null,
+        localDirectory: File? = null
+    ): FolderTarget {
+        val documentUri = DocumentsContract.buildDocumentUri(authority, directoryDocumentId)
         val resolvedFileDocUri = explicitFileDocUri ?: fileName?.takeIf { it.isNotEmpty() }?.let { name ->
-            val fileRel = if (cleanRel.isEmpty()) name else "$cleanRel/$name"
-            DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY, "primary:$fileRel")
+            val separator = if (directoryDocumentId.endsWith(':')) "" else "/"
+            DocumentsContract.buildDocumentUri(authority, "$directoryDocumentId$separator$name")
         }
-        val isDownloads = cleanRel == "Download" || cleanRel.startsWith("Download/")
+        val relativePath = directoryDocumentId.substringAfter(':', "").trim('/')
         return FolderTarget(
-            localDirectory = dir,
-            documentUri = docUri,
-            initialTreeUri = resolvedFileDocUri ?: docUri,
+            localDirectory = localDirectory,
+            documentUri = documentUri,
+            initialTreeUri = resolvedFileDocUri ?: documentUri,
             fileDocumentUri = resolvedFileDocUri,
-            isDownloads = isDownloads
+            isDownloads = directoryDocumentId.startsWith("primary:") &&
+                (relativePath == "Download" || relativePath.startsWith("Download/"))
         )
     }
 
@@ -462,48 +568,98 @@ internal object TransferFileActions {
         uri.pathSegments.firstOrNull() == "tree"
     }
 
-    fun openFolderTarget(context: Context, target: FolderTarget): ActionResult {
+    /** The ways [openFolderTarget] can show a folder, in the order they are attempted. */
+    internal enum class FolderLaunchStep { DOCUMENT, FILE_PROVIDER, DOWNLOADS }
+
+    internal fun folderLaunchSequence(target: FolderTarget): List<FolderLaunchStep> = folderLaunchSteps(
+        hasDocument = target.documentUri != null,
+        hasLocalDirectory = target.localDirectory != null,
+        isDownloads = target.isDownloads
+    )
+
+    internal fun folderLaunchSteps(
+        hasDocument: Boolean,
+        hasLocalDirectory: Boolean,
+        isDownloads: Boolean
+    ): List<FolderLaunchStep> = buildList {
+        // 1. The Storage Access Framework document: the system Files app and file managers that
+        //    read document IDs open exactly this folder.
+        if (hasDocument) add(FolderLaunchStep.DOCUMENT)
+        // 2. The app's own content URI, for file managers that resolve content URIs instead.
+        if (hasLocalDirectory) add(FolderLaunchStep.FILE_PROVIDER)
+        // 3. The system Downloads view.
+        if (isDownloads) add(FolderLaunchStep.DOWNLOADS)
+    }
+
+    /** Call on a worker because FileProvider canonicalizes the local path. */
+    fun prepareFolderLaunch(context: Context, target: FolderTarget): FolderLaunch =
+        FolderLaunch(target, target.localDirectory?.let { fileProviderDirectoryUri(context, it) })
+
+    fun openFolderTarget(context: Context, launch: FolderLaunch): ActionResult {
+        val target = launch.target
         val initialTarget = target.fileDocumentUri ?: target.initialTreeUri ?: target.documentUri
-        val localUri = target.localDirectory?.let { fileProviderDirectoryUri(context, it) }
-        val candidates = buildList {
-            if (localUri != null) {
-                add(Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(localUri, "*/*")
-                    addCategory(Intent.CATEGORY_DEFAULT)
-                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                })
+        // Candidates are built one at a time: a later one is only needed when the previous launch failed.
+        val candidates = folderLaunchSequence(target).asSequence().mapNotNull { step ->
+            when (step) {
+                FolderLaunchStep.DOCUMENT -> target.documentUri?.let { documentFolderIntent(it, initialTarget) }
+                FolderLaunchStep.FILE_PROVIDER -> launch.localUri?.let(::fileProviderFolderIntent)
+                FolderLaunchStep.DOWNLOADS -> Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
             }
-            if (target.documentUri != null) {
-                add(Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(target.documentUri, DocumentsContract.Document.MIME_TYPE_DIR)
-                    addCategory(Intent.CATEGORY_DEFAULT)
-                    addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && initialTarget != null) {
-                        putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialTarget)
-                    }
-                })
-            }
-            if (target.isDownloads) {
-                add(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
-            }
-            add(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && initialTarget != null) {
-                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialTarget)
-                }
-            })
         }
         for (intent in candidates) {
-            val launched = runCatching { context.startActivity(intent) }.isSuccess
-            if (launched) return ActionResult.Success
+            if (runCatching { context.startActivity(intent) }.isSuccess) return ActionResult.Success
         }
-        return ActionResult.Failure(R.string.open_directory_failed)
+        // No app on the device can browse this folder. Give the user its location instead of
+        // opening a folder picker, which looks like it does something but leads nowhere.
+        val path = folderPathLabel(target, Environment.getExternalStorageDirectory().absolutePath)
+        val copied = path != null && copyToClipboard(context, target.localDirectory?.name, path)
+        return ActionResult.Failure(if (copied) R.string.open_directory_path_copied else R.string.open_directory_failed)
+    }
+
+    private fun documentFolderIntent(documentUri: Uri, initialTarget: Uri?): Intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(documentUri, DocumentsContract.Document.MIME_TYPE_DIR)
+        addCategory(Intent.CATEGORY_DEFAULT)
+        // Files can reuse the last directory when its existing task receives the same URI.
+        // Start a fresh browse view without replacing that task or adding a Recents entry.
+        addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+        // Only documents inside a tree granted to this app can be passed on; the system rejects
+        // the grant flag for any other documents-provider URI. The system Files app needs no grant.
+        if (isTreeUriCompat(documentUri)) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && initialTarget != null) {
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialTarget)
+        }
+    }
+
+    private fun fileProviderFolderIntent(uri: Uri): Intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "*/*")
+        addCategory(Intent.CATEGORY_DEFAULT)
+        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    /** Human-readable location of the folder, used when no app on the device can browse it. */
+    internal fun folderPathLabel(target: FolderTarget, primaryRoot: String): String? = folderPathLabel(
+        localDirectory = target.localDirectory,
+        documentId = target.documentUri?.takeIf { it.authority == EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY }
+            ?.let { uri -> runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() },
+        primaryRoot = primaryRoot
+    )
+
+    /** [documentId] is a Storage Access Framework document ID, or null when the folder has none. */
+    internal fun folderPathLabel(localDirectory: File?, documentId: String?, primaryRoot: String): String? {
+        localDirectory?.let { return it.absolutePath }
+        val volume = documentId?.substringBefore(':', "")?.takeIf { it.isNotEmpty() } ?: return null
+        val relativePath = documentId.substringAfter(':', "").trim('/')
+        val root = if (volume == "primary") primaryRoot.trimEnd('/') else "/storage/$volume"
+        return if (relativePath.isEmpty()) root else "$root/$relativePath"
+    }
+
+    private fun copyToClipboard(context: Context, label: String?, text: String): Boolean {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        return runCatching { clipboard.setPrimaryClip(ClipData.newPlainText(label ?: "LocalSend", text)) }.isSuccess
     }
 
     private fun fileProviderDirectoryUri(context: Context, directory: File): Uri? = try {
-        if (!directory.exists()) directory.mkdirs()
         FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", directory)
     } catch (_: Exception) {
         null

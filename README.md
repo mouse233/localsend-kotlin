@@ -107,6 +107,7 @@ The **Refresh** button clears the current device list and sends another device m
 - Android 10 (API 29) and later uses MediaStore to save received files to `Download/LocalSend Kotlin` without requesting legacy storage permission.
 - Android 5.0 through Android 9 (API 21–28) requires `WRITE_EXTERNAL_STORAGE` to write to the default public `Download/LocalSend Kotlin` folder.
 - You can choose a different receive folder in Settings using the system picker.
+- **Show in folder** in the Transfer center opens the containing folder when your file manager supports it. If opening the folder fails, LocalSend Kotlin copies the path when it can determine one.
 
 ## Protocol and security
 

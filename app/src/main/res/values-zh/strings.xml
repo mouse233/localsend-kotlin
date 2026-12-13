@@ -206,6 +206,7 @@
     <string name="file_no_longer_exists">文件不存在</string>
     <string name="open_directory">打开目录</string>
     <string name="open_directory_failed">无法打开接收目录</string>
+    <string name="open_directory_path_copied">没有应用可以打开该文件夹，路径已复制到剪贴板。</string>
     <string name="delete_history_records">删除历史记录</string>
     <string name="delete_history_item">删除此记录</string>
     <string name="clear_history_title">删除历史记录？</string>

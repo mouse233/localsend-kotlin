@@ -394,6 +394,24 @@ class MultiRecipientAndFileActionsInstrumentedTest {
 
         val syntheticFileUri = Uri.parse("file:///storage/emulated/0/.transforms/synthetic/picker/0/com.android.providers.media.photopicker/media/10001.jpg")
         assertFalse(TransferFileActions.canShowInFolder(context, syntheticFileUri))
+
+        // Removable storage is addressed by its volume UUID and cannot be reached as a local file.
+        val sdCardDocumentUri = Uri.parse("content://com.android.externalstorage.documents/document/1234-5678%3ADownload%2Fsample.txt")
+        val sdCardTarget = TransferFileActions.resolveFolderTarget(context, sdCardDocumentUri)
+        assertEquals(
+            "content://com.android.externalstorage.documents/document/1234-5678%3ADownload",
+            sdCardTarget?.documentUri.toString()
+        )
+        assertEquals(null, sdCardTarget?.localDirectory)
+        assertFalse(sdCardTarget?.isDownloads == true)
+        assertTrue(TransferFileActions.canShowInFolder(context, sdCardDocumentUri))
+        assertTrue(
+            TransferFileActions.canShowInFolder(
+                context,
+                Uri.parse("content://com.android.externalstorage.documents/tree/1234-5678%3ADownload/document/1234-5678%3ADownload%2Fsample.txt")
+            )
+        )
+        assertFalse(TransferFileActions.canShowInFolder(context, Uri.parse("content://com.example.other.provider/document/42")))
     }
 
     @Test
