@@ -18,12 +18,13 @@ import org.junit.Before
 import org.junit.Test
 
 class TransferHistoryStoreInstrumentedTest {
-    private val context = InstrumentationRegistry.getInstrumentation().context
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val testDatabase = "transfer-history-instrumented-test.db"
 
     @Before
     @After
     fun deleteTestDatabase() {
-        context.deleteDatabase("transfer-history.db")
+        context.deleteDatabase(testDatabase)
     }
 
     @Test
@@ -74,7 +75,7 @@ class TransferHistoryStoreInstrumentedTest {
     }
 
     private fun withStore(block: (TransferHistoryStore) -> Unit) {
-        val store = TransferHistoryStore(context)
+        val store = TransferHistoryStore(context, testDatabase)
         try {
             block(store)
         } finally {

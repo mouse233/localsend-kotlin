@@ -12,8 +12,10 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /** Each finished session is saved atomically. Calls are serialized on the history worker. */
-internal class TransferHistoryStore(context: Context) :
-    SQLiteOpenHelper(context.applicationContext ?: context, "transfer-history.db", null, 1) {
+internal class TransferHistoryStore(
+    context: Context,
+    databaseName: String = "transfer-history.db"
+) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 1) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
