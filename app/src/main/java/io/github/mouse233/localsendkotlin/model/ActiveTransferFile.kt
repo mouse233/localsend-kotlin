@@ -17,7 +17,8 @@ data class ActiveTransferFile(
     val mimeType: String? = null,
     val peerAlias: String? = null,
     val messageText: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val finishedAtMillis: Long? = null
 ) {
     val isActive: Boolean get() = status == Status.WAITING || status == Status.TRANSFERRING
 

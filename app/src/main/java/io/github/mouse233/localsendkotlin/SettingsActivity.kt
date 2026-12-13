@@ -24,6 +24,7 @@ import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.DarkModePreference
 import io.github.mouse233.localsendkotlin.settings.DeviceType
 import io.github.mouse233.localsendkotlin.settings.ThemeColorPreset
+import io.github.mouse233.localsendkotlin.settings.TransferHistoryRetention
 import io.github.mouse233.localsendkotlin.discovery.NetworkInterfaceCatalog
 import io.github.mouse233.localsendkotlin.transfer.TransferService
 import io.github.mouse233.localsendkotlin.transfer.TransferServiceState
@@ -41,6 +42,7 @@ class SettingsActivity : LocalizedActivity() {
     private lateinit var themeColorSwatch: View
     private lateinit var darkModeValue: TextView
     private lateinit var transferSortOrderValue: TextView
+    private lateinit var transferHistoryRetentionValue: TextView
     private lateinit var portValue: TextView
     private lateinit var multicastAddressValue: TextView
     private lateinit var networkInterfacesValue: TextView
@@ -59,6 +61,7 @@ class SettingsActivity : LocalizedActivity() {
         themeColorSwatch = findViewById(R.id.theme_color_swatch)
         darkModeValue = findViewById(R.id.dark_mode_value)
         transferSortOrderValue = findViewById(R.id.transfer_sort_order_value)
+        transferHistoryRetentionValue = findViewById(R.id.transfer_history_retention_value)
         portValue = findViewById(R.id.port_value)
         multicastAddressValue = findViewById(R.id.multicast_address_value)
         networkInterfacesValue = findViewById(R.id.network_interfaces_value)
@@ -90,6 +93,7 @@ class SettingsActivity : LocalizedActivity() {
         findViewById<View>(R.id.transfer_sort_order_row).setOnClickListener {
             showTransferSortOrderDialog(this, settings, ::refreshTransferSortOrder)
         }
+        findViewById<View>(R.id.transfer_history_retention_row).setOnClickListener { showTransferHistoryRetention() }
         val checksumSwitch = findViewById<Switch>(R.id.checksum_switch).apply {
             isChecked = settings.createChecksums()
             setOnCheckedChangeListener { _, checked -> settings.setCreateChecksums(checked) }
@@ -487,11 +491,41 @@ class SettingsActivity : LocalizedActivity() {
     override fun onResume() {
         super.onResume()
         refreshTransferSortOrder()
+        refreshTransferHistoryRetention()
     }
 
     private fun refreshTransferSortOrder() {
         transferSortOrderValue.setText(settings.transferSortOrder().labelRes)
     }
+
+    private fun refreshTransferHistoryRetention() {
+        transferHistoryRetentionValue.setText(settings.transferHistoryRetention().labelRes)
+    }
+
+    private fun showTransferHistoryRetention() {
+        val choices = TransferHistoryRetention.entries
+        val selected = choices.indexOf(settings.transferHistoryRetention())
+        AlertDialog.Builder(this)
+            .setTitle(R.string.transfer_history_retention)
+            .setSingleChoiceItems(choices.map { getString(it.labelRes) }.toTypedArray(), selected) { dialog, which ->
+                settings.setTransferHistoryRetention(choices[which])
+                refreshTransferHistoryRetention()
+                dialog.dismiss()
+                if (TransferServiceState.isRunning()) {
+                    startService(Intent(this, TransferService::class.java).setAction(TransferService.ACTION_REFRESH_TRANSFER_HISTORY))
+                }
+            }
+            .show()
+            .also { ThemeColors.apply(it) }
+    }
+
+    private val TransferHistoryRetention.labelRes: Int
+        get() = when (this) {
+            TransferHistoryRetention.ONE_HOUR -> R.string.transfer_history_one_hour
+            TransferHistoryRetention.ONE_DAY -> R.string.transfer_history_one_day
+            TransferHistoryRetention.ONE_WEEK -> R.string.transfer_history_one_week
+            TransferHistoryRetention.THIRTY_DAYS -> R.string.transfer_history_thirty_days
+        }
 
     private fun networkInterfaceSummary(): String {
         val interfaces = NetworkInterfaceCatalog.list()

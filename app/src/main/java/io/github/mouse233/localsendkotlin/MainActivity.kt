@@ -1164,6 +1164,9 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     override fun onActiveTransfersRestored(files: List<ActiveTransferFile>) {
         if (files.isNotEmpty()) showActiveTransferShortcut()
     }
+    override fun onTransferHistoryChanged() {
+        if (transferService?.transferFilesSnapshot()?.isNotEmpty() == true) showActiveTransferShortcut()
+    }
     override fun onUploadStatus(message: String) = Unit
     override fun onPinRequired(device: RemoteDevice, attempt: Int, reply: (String?) -> Unit) {
         if (isFinishing || isDestroyed) {

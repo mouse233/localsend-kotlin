@@ -94,9 +94,9 @@ The project can also be opened in Android Studio and run with the `app` configur
 3. Tap **+** and choose **File** to add files to the send queue.
 4. Tap the target device under **Nearby devices**, or switch the **Send mode** button next to Favorites to **Multiple recipients** to send the same queue to multiple devices concurrently (or use **Manual send** with `IP:port`).
 5. Accept the transfer on the receiving device if prompted.
-6. Monitor live status and progress directly on device cards or open **View transfers** for per-file progress, cancellation, retry, open, show in folder, share, or re-queue actions. Received files appear in **History** when history is enabled.
+6. Monitor live status and progress directly on device cards or open **View transfers** for per-file progress, cancellation, retry, open, show in folder, share, or re-queue actions. Received files appear in **History** when history is enabled. Open a file’s **More actions** menu in History to share it.
 
-**View transfers** opens the Transfer center. Send and receive sessions are sorted by when they started, with the newest first by default. You can change the order in the Transfer center or Settings. **Clear history** removes finished sessions from the Transfer center, including successful, failed, and cancelled sessions. The Transfer center marks an incoming file as failed when its size or checksum does not match.
+**View transfers** opens the Transfer center. Send and receive sessions are sorted by when they started, with the newest first by default. You can change the order in the Transfer center or Settings. Finished sessions stay on this device across app restarts for 7 days by default. Use **Settings → Keep transfer records** to choose 1 hour, 24 hours, 7 days, or 30 days from completion. **Clear history** removes finished sessions immediately, including successful, failed, and cancelled sessions. Your received files and active transfers are kept. File actions on restored records depend on the file still being accessible. The Transfer center marks an incoming file as failed when its size or checksum does not match.
 
 In **Settings → Receive**, turning on **Auto-save** disables **Auto-save from favorites** because the broader setting also covers favorites. Turning **Auto-save** off restores access to the saved favorites setting when encryption is enabled.
 

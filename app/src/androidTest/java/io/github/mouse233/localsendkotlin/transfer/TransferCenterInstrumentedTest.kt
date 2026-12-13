@@ -163,6 +163,44 @@ class TransferCenterInstrumentedTest {
     }
 
     @Test
+    fun serviceRestartRestoresFinishedSessionsAndClearingKeepsLaterCompletions() {
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        withService { service ->
+            instrumentation.runOnMainSync {
+                service.onIncomingSessionPrepared("finished-before-restart", receiveRequest("persisted.txt"))
+                service.onFileReceiveCancelled("finished-before-restart", "persisted.txt", "persisted.txt", sessionComplete = true)
+                service.onIncomingSessionPrepared("active-before-restart", receiveRequest("unfinished.txt"))
+            }
+        }
+
+        withService(clearHistory = false) { service ->
+            assertEquals(Status.CANCELLED, awaitHistoryFile(service, "persisted.txt").status)
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "unfinished.txt" })
+            instrumentation.runOnMainSync {
+                service.clearFinishedTransferSessions()
+                service.onIncomingSessionPrepared("finished-after-clear", receiveRequest("new.txt"))
+                service.onFileReceiveFailed("finished-after-clear", "new.txt", "new.txt", sessionComplete = true)
+            }
+        }
+
+        withService(clearHistory = false) { service ->
+            assertEquals(Status.FAILED, awaitHistoryFile(service, "new.txt").status)
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "persisted.txt" })
+            instrumentation.runOnMainSync { service.clearFinishedTransferSessions() }
+        }
+    }
+
+    private fun awaitHistoryFile(service: TransferService, name: String): ActiveTransferFile {
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            service.transferFilesSnapshot().firstOrNull { it.fileName == name }?.let { return it }
+            SystemClock.sleep(25)
+        }
+        error("Transfer history did not restore $name")
+    }
+
+    @Test
     fun newSendAppearsWhilePeerWaitsAndStartsWhenFirstSendIsCancelled() = withTwoWaitingUploads { service, first, second ->
         cancelOutgoingCard(first)
         awaitFileStatus(service, first.file.name, Status.CANCELLED)
@@ -354,7 +392,7 @@ class TransferCenterInstrumentedTest {
         }
     }
 
-    private fun withService(block: (TransferService) -> Unit) {
+    private fun withService(clearHistory: Boolean = true, block: (TransferService) -> Unit) {
         val connected = CountDownLatch(1)
         lateinit var service: TransferService
         val connection = object : ServiceConnection {
@@ -369,6 +407,7 @@ class TransferCenterInstrumentedTest {
             assertTrue(context.bindService(Intent(context, TransferService::class.java), connection, Context.BIND_AUTO_CREATE))
             try {
                 assertTrue(connected.await(10, TimeUnit.SECONDS))
+                if (clearHistory) instrumentation.runOnMainSync { service.clearFinishedTransferSessions() }
                 block(service)
             } finally {
                 context.unbindService(connection)

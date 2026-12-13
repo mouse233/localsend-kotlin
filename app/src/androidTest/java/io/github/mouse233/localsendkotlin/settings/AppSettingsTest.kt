@@ -38,6 +38,14 @@ class AppSettingsTest {
     }
 
     @Test
+    fun transferHistoryRetentionDefaultsToOneWeekAndPersistsSelection() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals(TransferHistoryRetention.ONE_WEEK, AppSettings(context).transferHistoryRetention())
+        AppSettings(context).setTransferHistoryRetention(TransferHistoryRetention.ONE_HOUR)
+        assertEquals(TransferHistoryRetention.ONE_HOUR, AppSettings(context).transferHistoryRetention())
+    }
+
+    @Test
     fun themeColorSettingPersists() {
         val settings = AppSettings(InstrumentationRegistry.getInstrumentation().targetContext)
         settings.setThemeColor(ThemeColorPreset.PURPLE.id)

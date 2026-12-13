@@ -41,10 +41,11 @@ internal fun Collection<ActiveTransferFile>.isFinishedTransferSession(): Boolean
 /** Removes only whole, finished sessions. The caller synchronizes access to [sessions]. */
 internal fun <Queue : Map<String, ActiveTransferFile>> removeFinishedTransferSessions(
     sessions: MutableMap<String, Queue>,
-    sessionsInProgress: Set<String> = emptySet()
+    sessionsInProgress: Set<String> = emptySet(),
+    shouldRemove: (Collection<ActiveTransferFile>) -> Boolean = { true }
 ): Set<String> {
     val finished = sessions.filter { (sessionId, files) ->
-        sessionId !in sessionsInProgress && files.values.isFinishedTransferSession()
+        sessionId !in sessionsInProgress && files.values.isFinishedTransferSession() && shouldRemove(files.values)
     }.keys
     sessions.keys.removeAll(finished)
     return finished

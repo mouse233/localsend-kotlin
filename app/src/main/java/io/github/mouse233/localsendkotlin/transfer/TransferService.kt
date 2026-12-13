@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.github.mouse233.localsendkotlin.MainActivity
 import io.github.mouse233.localsendkotlin.R
@@ -26,6 +27,7 @@ import io.github.mouse233.localsendkotlin.discovery.ManualDeviceConnector
 import io.github.mouse233.localsendkotlin.discovery.ManualEndpoint
 import io.github.mouse233.localsendkotlin.discovery.VerifiedHttpsFingerprints
 import io.github.mouse233.localsendkotlin.history.ReceiveHistoryStore
+import io.github.mouse233.localsendkotlin.history.TransferHistoryStore
 import io.github.mouse233.localsendkotlin.model.DeviceSendStatus
 import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
@@ -33,6 +35,7 @@ import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.model.finalizeOutgoingSessions
+import io.github.mouse233.localsendkotlin.model.isFinishedTransferSession
 import io.github.mouse233.localsendkotlin.model.removeFinishedTransferSessions
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -51,7 +54,8 @@ class TransferService : Service(), DiscoveryListener {
         fun onOutgoingSessionPrepared(sessionId: String, files: List<ActiveTransferFile>)
         fun onOutgoingSessionStarted(preparationSessionId: String, sessionId: String, files: List<ActiveTransferFile>)
         fun onActiveTransfersRestored(files: List<ActiveTransferFile>)
-        fun onTransferHistoryCleared() = Unit
+        fun onTransferHistoryChanged() = Unit
+        fun onTransferHistoryClearFailed() = Unit
         fun onDeviceSendStatusesChanged(statuses: Map<String, DeviceSendStatus>) = Unit
         fun onFileReceiveProgress(file: ActiveTransferFile)
         fun onFileSendProgress(file: ActiveTransferFile)
@@ -83,6 +87,10 @@ class TransferService : Service(), DiscoveryListener {
     private val discoveryManager get() = discoveryLifecycle.current
     private lateinit var uploadClient: UploadClient
     private lateinit var receiveHistory: ReceiveHistoryStore
+    private lateinit var transferHistory: TransferHistoryStore
+    @Volatile private var restoredTransfers: List<ActiveTransferFile> = emptyList()
+    private var restorePending = true
+    private val expireTransferHistory = Runnable { refreshTransferHistory() }
     private lateinit var settings: AppSettings
     private val cancellationExecutor = Executors.newSingleThreadExecutor()
     private val networkExecutor = Executors.newSingleThreadExecutor()
@@ -127,6 +135,19 @@ class TransferService : Service(), DiscoveryListener {
             verifiedHttpsFingerprints.isDowngrade(device, settings::httpsFavoriteFingerprints)
         }
         receiveHistory = ReceiveHistoryStore(this)
+        transferHistory = TransferHistoryStore(this)
+        historyWorker.execute {
+            val records = runCatching {
+                transferHistory.list(settings.transferHistoryRetention().cutoff(System.currentTimeMillis()))
+            }.onFailure { Log.w(HISTORY_LOG_TAG, "Could not load transfer history", it) }.getOrDefault(emptyList())
+            mainHandler.post {
+                if (serviceDestroyed || !restorePending) return@post
+                restorePending = false
+                restoredTransfers = records
+                refreshTransferHistory()
+                if (restoredTransfers.isNotEmpty()) notifyListeners { it.onTransferHistoryChanged() }
+            }
+        }
         networkExecutor.execute {
             if (!serviceDestroyed) SendResourceStore.sweepStaleTempFiles(this)
         }
@@ -143,6 +164,7 @@ class TransferService : Service(), DiscoveryListener {
             ACTION_RELOAD_SETTINGS -> restartNetwork()
             ACTION_REFRESH_SCREEN_AWAKE -> updateScreenAwakeLock()
             ACTION_REFRESH_LANGUAGE -> refreshLanguage()
+            ACTION_REFRESH_TRANSFER_HISTORY -> refreshTransferHistory()
             ACTION_STOP_SERVICE -> cancelCurrent(stopService = true)
         }
         return START_NOT_STICKY
@@ -173,30 +195,95 @@ class TransferService : Service(), DiscoveryListener {
         synchronized(listenerLock) { listeners -= listener }
     }
 
-    internal fun transferFilesSnapshot(): List<ActiveTransferFile> = synchronized(incomingFiles) {
+    internal fun transferFilesSnapshot(): List<ActiveTransferFile> = restoredTransfers + synchronized(incomingFiles) {
         incomingFiles.values.flatMap { it.values }
     } + synchronized(outgoingFiles) {
         outgoingFiles.values.flatMap { it.values }
     }
 
     internal fun clearFinishedTransferSessions() {
-        val removedIncoming = synchronized(incomingFiles) {
-            removeFinishedTransferSessions(incomingFiles).isNotEmpty()
-        }
-        val removedOutgoingIds = synchronized(outgoingFiles) {
-            val removed = removeFinishedTransferSessions(outgoingFiles, outgoingSessionsInProgress.keys)
-            removed.forEach { sessionId ->
-                outgoingTargets.remove(sessionId)
-                outgoingSessionLeases.remove(sessionId)?.let { leaseId ->
-                    SendResourceStore.releaseLease(this, leaseId)
+        val releasedLeases = mutableListOf<String>()
+        // Queue the delete while both maps are locked. An immediately following completion
+        // must queue its insert after the delete and remain in the Transfer Center.
+        synchronized(incomingFiles) {
+            synchronized(outgoingFiles) {
+                removeFinishedTransferSessions(incomingFiles)
+                removeFinishedOutgoingSessions(releasedLeases) { true }
+                historyWorker.execute {
+                    runCatching { transferHistory.clear() }.onFailure {
+                        Log.w(HISTORY_LOG_TAG, "Could not clear transfer history", it)
+                        notifyListeners { listener -> listener.onTransferHistoryClearFailed() }
+                    }
+                    releasedLeases.forEach { SendResourceStore.releaseLease(this, it) }
                 }
             }
-            removed
         }
-        if (removedIncoming || removedOutgoingIds.isNotEmpty()) {
-            clearTerminalDeviceStatuses()
-            notifyListeners { it.onTransferHistoryCleared() }
+        restorePending = false
+        restoredTransfers = emptyList()
+        scheduleTransferHistoryExpiry()
+        clearTerminalDeviceStatuses()
+        notifyListeners { it.onTransferHistoryChanged() }
+    }
+
+    internal fun refreshTransferHistory() {
+        if (serviceDestroyed) return
+        val cutoff = settings.transferHistoryRetention().cutoff(System.currentTimeMillis())
+        fun expired(files: Collection<ActiveTransferFile>): Boolean =
+            files.first().finishedAtMillis?.let { it <= cutoff } == true
+
+        val restoredCount = restoredTransfers.size
+        restoredTransfers = restoredTransfers.filter { (it.finishedAtMillis ?: Long.MAX_VALUE) > cutoff }
+        val removedIncoming = synchronized(incomingFiles) {
+            removeFinishedTransferSessions(incomingFiles, shouldRemove = ::expired)
         }
+        val releasedLeases = mutableListOf<String>()
+        val removedOutgoing = synchronized(outgoingFiles) {
+            removeFinishedOutgoingSessions(releasedLeases, ::expired)
+        }
+        historyWorker.execute {
+            runCatching { transferHistory.deleteExpired(cutoff) }.onFailure {
+                Log.w(HISTORY_LOG_TAG, "Could not expire transfer history", it)
+            }
+            releasedLeases.forEach { SendResourceStore.releaseLease(this, it) }
+        }
+        if (restoredCount != restoredTransfers.size || removedIncoming.isNotEmpty() || removedOutgoing.isNotEmpty()) {
+            notifyListeners { it.onTransferHistoryChanged() }
+        }
+        scheduleTransferHistoryExpiry()
+    }
+
+    private fun removeFinishedOutgoingSessions(
+        releasedLeases: MutableList<String>,
+        shouldRemove: (Collection<ActiveTransferFile>) -> Boolean
+    ): Set<String> = removeFinishedTransferSessions(outgoingFiles, outgoingSessionsInProgress.keys, shouldRemove)
+        .also { removed ->
+            removed.forEach { sessionId ->
+                outgoingTargets.remove(sessionId)
+                outgoingSessionLeases.remove(sessionId)?.let(releasedLeases::add)
+            }
+        }
+
+    private fun scheduleTransferHistoryExpiry() {
+        mainHandler.removeCallbacks(expireTransferHistory)
+        if (serviceDestroyed) return
+        val earliest = transferFilesSnapshot().mapNotNull { it.finishedAtMillis }.minOrNull() ?: return
+        val expiresAt = earliest + settings.transferHistoryRetention().durationMillis
+        mainHandler.postDelayed(expireTransferHistory, (expiresAt - System.currentTimeMillis()).coerceAtLeast(0))
+    }
+
+    /** Call with the session map locked, after the session has reached a terminal state. */
+    private fun archiveFinishedSession(files: MutableMap<String, ActiveTransferFile>?) {
+        if (serviceDestroyed || files == null || !files.values.isFinishedTransferSession()) return
+        if (files.values.first().finishedAtMillis != null) return
+        val finishedAt = System.currentTimeMillis()
+        files.entries.forEach { entry -> entry.setValue(entry.value.copy(finishedAtMillis = finishedAt)) }
+        val snapshot = files.values.toList()
+        historyWorker.execute {
+            runCatching { transferHistory.add(snapshot, finishedAt) }.onFailure {
+                Log.w(HISTORY_LOG_TAG, "Could not save finished transfer", it)
+            }
+        }
+        mainHandler.post { scheduleTransferHistoryExpiry() }
     }
 
     fun announce() = discoveryManager?.announce()
@@ -607,6 +694,7 @@ class TransferService : Service(), DiscoveryListener {
                     outgoingTargets[failedSessionId] = OutgoingTarget(uris, device, messageText)
                     outgoingSessionLeases[failedSessionId] = leaseId
                     displayedSessionId = failedSessionId
+                    archiveFinishedSession(failedFiles)
                 }
                 notifyListeners { it.onOutgoingSessionCompleted(failedSessionId) }
             } else {
@@ -869,6 +957,7 @@ class TransferService : Service(), DiscoveryListener {
                     }
                 }
             }
+            archiveFinishedSession(outgoingFiles[sessionId])
             finalized
         }
         updated.forEach { state -> notifyListeners { it.onFileSendProgress(state) } }
@@ -883,7 +972,7 @@ class TransferService : Service(), DiscoveryListener {
                     receivedBytes = if (status == ActiveTransferFile.Status.COMPLETED) file.totalBytes else file.receivedBytes,
                     status = status
                 ).also { incomingFiles[sessionId]?.set(file.fileId, it) }
-            }.orEmpty()
+            }.orEmpty().also { archiveFinishedSession(incomingFiles[sessionId]) }
         }
         updated.forEach { state -> notifyListeners { it.onFileReceiveProgress(state) } }
         hasActiveTransfer = hasActiveTransferEntries()
@@ -1044,7 +1133,9 @@ class TransferService : Service(), DiscoveryListener {
         endAllScreenAwakeSessions()
         cancellationExecutor.shutdownNow()
         networkExecutor.shutdownNow()
+        mainHandler.removeCallbacks(expireTransferHistory)
         clearTransferHistory()
+        historyWorker.execute { transferHistory.close() }
         if (::receiveHistory.isInitialized) receiveHistory.close()
         stopForegroundAndRemoveNotification()
         notificationManager().cancel(NOTIFICATION_ID)
@@ -1232,6 +1323,7 @@ class TransferService : Service(), DiscoveryListener {
         const val ACTION_CANCEL = "io.github.mouse233.localsendkotlin.CANCEL_TRANSFER"
         const val ACTION_RELOAD_SETTINGS = "io.github.mouse233.localsendkotlin.RELOAD_SETTINGS"
         const val ACTION_REFRESH_LANGUAGE = "io.github.mouse233.localsendkotlin.REFRESH_LANGUAGE"
+        internal const val ACTION_REFRESH_TRANSFER_HISTORY = "io.github.mouse233.localsendkotlin.REFRESH_TRANSFER_HISTORY"
         const val ACTION_REFRESH_SCREEN_AWAKE = "io.github.mouse233.localsendkotlin.REFRESH_SCREEN_AWAKE"
         const val ACTION_STOP_SERVICE = "io.github.mouse233.localsendkotlin.STOP_SERVICE"
         private const val ACTION_ACCEPT_INCOMING = "io.github.mouse233.localsendkotlin.ACCEPT_INCOMING"
@@ -1246,6 +1338,9 @@ class TransferService : Service(), DiscoveryListener {
         private const val CANCEL_SHUTDOWN_DELAY_MS = 1500L
         // Same worker across service instances so the old listener releases the port before the next bind.
         private val discoveryWorker = Executors.newSingleThreadExecutor()
+        // An orderly stop must finish queued history writes before a new instance reads them.
+        private val historyWorker = Executors.newSingleThreadExecutor()
+        private const val HISTORY_LOG_TAG = "TransferHistory"
         private val verifiedHttpsFingerprints = VerifiedHttpsFingerprints()
     }
 

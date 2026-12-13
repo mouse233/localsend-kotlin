@@ -44,7 +44,7 @@ class ReceiveHistoryActivity : LocalizedActivity() {
         store = ReceiveHistoryStore(this)
         settings = AppSettings(this)
         emptyView = findViewById(R.id.receive_history_empty)
-        adapter = ReceiveHistoryAdapter(::openFile, ::showDetails, ::deleteEntry)
+        adapter = ReceiveHistoryAdapter(::openFile, ::shareFile, ::showDetails, ::deleteEntry)
         findViewById<RecyclerView>(R.id.receive_history_list).apply {
             layoutManager = LinearLayoutManager(this@ReceiveHistoryActivity)
             adapter = this@ReceiveHistoryActivity.adapter
@@ -81,9 +81,34 @@ class ReceiveHistoryActivity : LocalizedActivity() {
             showMessage(entry)
             return
         }
-        val result = TransferFileActions.openFile(this, entry.uri, entry.displayName, entry.mimeType)
-        if (result is TransferFileActions.ActionResult.Failure) {
-            Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
+        withReadableFile(entry) { TransferFileActions.launchOpen(this, entry.uri, it.resolvedMimeType) }
+    }
+
+    private fun shareFile(entry: ReceiveHistoryEntry) {
+        withReadableFile(entry) {
+            TransferFileActions.launchShare(this, entry.uri, it.pendingFile.displayName, it.resolvedMimeType)
+        }
+    }
+
+    private fun withReadableFile(
+        entry: ReceiveHistoryEntry,
+        launch: (TransferFileActions.FileAccessResult.Readable) -> TransferFileActions.ActionResult
+    ) {
+        databaseExecutor.execute {
+            val access = TransferFileActions.checkReadable(this, entry.uri, entry.displayName, entry.size, entry.mimeType)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val result = when (access) {
+                    is TransferFileActions.FileAccessResult.Readable -> launch(access)
+                    TransferFileActions.FileAccessResult.PermissionDenied ->
+                        TransferFileActions.ActionResult.Failure(R.string.file_access_permission_lost)
+                    TransferFileActions.FileAccessResult.NotFound ->
+                        TransferFileActions.ActionResult.Failure(R.string.file_no_longer_exists)
+                }
+                if (result is TransferFileActions.ActionResult.Failure) {
+                    Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
