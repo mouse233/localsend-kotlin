@@ -89,12 +89,25 @@ internal class DiscoveryManager(
     @Volatile private var incomingTransfers: IncomingTransferManager? = null
     /** Resources of the current run. Replaced on every [start], closed by [stop]. */
     @Volatile private var runScope: ResourceScope? = null
+    /**
+     * Interfaces that [start] resolved for this run, which its servers and sockets are bound
+     * to. Null for a manager that was never started, such as while the server is disabled.
+     */
+    @Volatile var selection: List<LocalNetworkInterface>? = null
+        private set
     /** Serializes [start] and [stop] with each other and with a run ending on its own. */
     private val lifecycleLock = Any()
 
+    /**
+     * Binds a run to the interfaces that exist now. Call off the main thread: enumerating them
+     * does I/O.
+     */
     fun start() {
+        // Resolved before the lock is taken so that stop() never waits for the enumeration.
+        val interfaces = selectedInterfaces()
         synchronized(lifecycleLock) {
             if (!running.compareAndSet(false, true)) return
+            selection = interfaces
             val scope = ResourceScope { exception -> Log.w(TAG, "Unable to release a discovery resource", exception) }
             runScope = scope
             val worker = Executors.newFixedThreadPool(2)
@@ -115,6 +128,14 @@ internal class DiscoveryManager(
         devices.clear()
         announce()
     }
+
+    /**
+     * Whether the interfaces to listen on changed since [start] resolved them, for example
+     * after the device joined or left a network. False for a manager that was never started.
+     * Call off the main thread: enumerating the interfaces does I/O.
+     */
+    fun isSelectionOutdated(): Boolean =
+        selection?.let { !NetworkInterfaceCatalog.sameBinding(it, selectedInterfaces()) } ?: false
 
     /**
      * Stops discovery. When this returns, the run's servers, sockets, threads, multicast lock
@@ -144,7 +165,7 @@ internal class DiscoveryManager(
         try {
             scope.open(::acquireMulticastLock) { lock -> if (lock.isHeld) lock.release() }
             if (!scope.isOpen) return
-            val selectedInterfaces = selectedInterfaces()
+            val selectedInterfaces = selection ?: return
             if (selectedInterfaces.isEmpty()) {
                 throw IOException(text(R.string.discovery_no_interface))
             }

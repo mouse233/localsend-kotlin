@@ -20,6 +20,20 @@ internal class DiscoveryLifecycle<T : Any>(
         }
     }
 
+    /**
+     * Replaces the current instance only when [isOutdated] finds that its environment, such as
+     * the available networks, has changed. An instance that is still up to date is left alone
+     * with everything it owns, including transfers in progress.
+     */
+    fun restartWhen(isOutdated: (T) -> Boolean, start: () -> T) {
+        worker.execute {
+            if (closed) return@execute
+            if (current?.let(isOutdated) == false) return@execute
+            stopCurrent()
+            if (!closed) current = start()
+        }
+    }
+
     fun close() {
         closed = true
         worker.execute(::stopCurrent)
