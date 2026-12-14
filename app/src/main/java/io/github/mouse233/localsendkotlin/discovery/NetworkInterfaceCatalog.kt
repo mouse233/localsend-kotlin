@@ -70,11 +70,21 @@ object NetworkInterfaceCatalog {
         return (configuredNames ?: fallbackNames).intersect(availableNames)
     }
 
+    /**
+     * Whether two selections put listeners on the same interfaces and addresses, so that they
+     * need no rebind. The order in which the interfaces were enumerated does not matter.
+     */
+    fun sameBinding(first: List<LocalNetworkInterface>, second: List<LocalNetworkInterface>): Boolean =
+        first.map(::binding).sortedBy { it.first } == second.map(::binding).sortedBy { it.first }
+
     private fun isUsable(networkInterface: NetworkInterface): Boolean = try {
         networkInterface.isUp && !networkInterface.isLoopback
     } catch (_: Exception) {
         false
     }
+
+    private fun binding(networkInterface: LocalNetworkInterface) =
+        networkInterface.name to networkInterface.addresses.sorted()
 
     private fun displayAddress(interfaceName: String, address: InetAddress): String {
         val host = address.hostAddress ?: return address.toString()
