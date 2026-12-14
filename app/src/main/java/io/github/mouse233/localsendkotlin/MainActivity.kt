@@ -211,6 +211,8 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             return
         }
         updateLocalEndpoint()
+        // The network may have changed without the system reporting it.
+        transferService?.recheckNetwork()
         syncPendingSendFromRepository()
         refreshMultiSendState()
     }
@@ -1059,6 +1061,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         deviceSendStatuses = statuses
         deviceAdapter.submitDeviceStatuses(statuses)
     }
+    override fun onLocalEndpointChanged() = updateLocalEndpoint()
 
     private fun sendToDevice(device: RemoteDevice) {
         if (selectedFiles.isEmpty()) { Toast.makeText(this, R.string.select_file_first, Toast.LENGTH_SHORT).show(); return }

@@ -100,7 +100,9 @@ The project can also be opened in Android Studio and run with the `app` configur
 
 In **Settings → Receive**, turning on **Auto-save** disables **Auto-save from favorites** because the broader setting also covers favorites. Turning **Auto-save** off restores access to the saved favorites setting when encryption is enabled.
 
-The **Refresh** button clears the current device list and sends another device multicast announcement. It is useful after connecting to Wi-Fi or when you want a fresh nearby-device scan.
+When the available networks change, for example after connecting to Wi-Fi or switching to another network, discovery restarts on the interfaces that exist now and the bind address follows. A file that is being received is not interrupted: the restart waits until that file is done.
+
+The **Refresh** button clears the current device list, checks the network the same way, and sends another device multicast announcement. It is useful when you want a fresh nearby-device scan or after a network change that the device did not report.
 
 ## File storage and permissions
 

@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import androidx.annotation.StringRes
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
@@ -15,9 +19,11 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.github.mouse233.localsendkotlin.MainActivity
 import io.github.mouse233.localsendkotlin.R
+import io.github.mouse233.localsendkotlin.discovery.DeferredRebind
 import io.github.mouse233.localsendkotlin.discovery.DiscoveryLifecycle
 import io.github.mouse233.localsendkotlin.discovery.DiscoveryListener
 import io.github.mouse233.localsendkotlin.discovery.DiscoveryManager
@@ -53,6 +59,8 @@ class TransferService : Service(), DiscoveryListener {
         fun onActiveTransfersRestored(files: List<ActiveTransferFile>)
         fun onTransferHistoryCleared() = Unit
         fun onDeviceSendStatusesChanged(statuses: Map<String, DeviceSendStatus>) = Unit
+        /** Discovery now listens on other interfaces, so its bind address changed. */
+        fun onLocalEndpointChanged() = Unit
         fun onFileReceiveProgress(file: ActiveTransferFile)
         fun onFileSendProgress(file: ActiveTransferFile)
         fun onFileReceiveCancelled(file: ActiveTransferFile, sessionComplete: Boolean)
@@ -116,6 +124,15 @@ class TransferService : Service(), DiscoveryListener {
     private val multiRecipientActivePayloads = LinkedHashMap<String, OutgoingPayloadKey>()
     private val incomingProgressGates = LinkedHashMap<String, ProgressGate>()
     private val notificationProgressGate = ProgressGate()
+    private val connectivity get() = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val networkRebind = DeferredRebind(::isReceivingFile, ::rebindToCurrentNetwork)
+    private val networkRecheck = Runnable { networkRebind.request() }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = scheduleNetworkRecheck()
+        override fun onLost(network: Network) = scheduleNetworkRecheck()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleNetworkRecheck()
+    }
+    private var listeningForNetworkChanges = false
 
     override fun onCreate() {
         super.onCreate()
@@ -131,6 +148,7 @@ class TransferService : Service(), DiscoveryListener {
             if (!serviceDestroyed) SendResourceStore.sweepStaleTempFiles(this)
         }
         restartNetwork()
+        startListeningForNetworkChanges()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -203,7 +221,14 @@ class TransferService : Service(), DiscoveryListener {
 
     fun refreshDevices() {
         clearTerminalDeviceStatuses()
+        recheckNetwork()
         discoveryManager?.refresh()
+    }
+
+    /** Rebinds discovery now if the network changed without a rebind, for example while the system did not report it. */
+    fun recheckNetwork() {
+        mainHandler.removeCallbacks(networkRecheck)
+        rebindToCurrentNetwork()
     }
 
     fun recordReceivedMessage(message: String, senderAlias: String?) {
@@ -215,11 +240,62 @@ class TransferService : Service(), DiscoveryListener {
 
     private fun restartNetwork() {
         if (serviceDestroyed) return
-        discoveryLifecycle.restart {
-            val manager = DiscoveryManager(this, this, verifiedHttpsFingerprints)
-            if (settings.serverEnabled()) manager.start() else onDevicesChanged(emptyList())
-            manager
+        discoveryLifecycle.restart { startDiscovery() }
+    }
+
+    /** Runs on the discovery worker: starting a manager enumerates the network interfaces. */
+    private fun startDiscovery(): DiscoveryManager = DiscoveryManager(this, this, verifiedHttpsFingerprints).also { manager ->
+        if (settings.serverEnabled()) manager.start() else onDevicesChanged(emptyList())
+    }
+
+    /**
+     * Registers for network changes so that discovery keeps listening on the interfaces that
+     * exist. The callbacks only schedule the work on the main thread; they never enumerate.
+     */
+    private fun startListeningForNetworkChanges() {
+        try {
+            // No transport is required: the configured interfaces may belong to any network.
+            connectivity?.registerNetworkCallback(NetworkRequest.Builder().build(), networkCallback)
+            listeningForNetworkChanges = true
+        } catch (exception: RuntimeException) {
+            // Discovery then still rebinds through the Refresh button.
+            Log.w(TAG, "Unable to listen for network changes", exception)
         }
+    }
+
+    private fun stopListeningForNetworkChanges() {
+        mainHandler.removeCallbacks(networkRecheck)
+        if (!listeningForNetworkChanges) return
+        listeningForNetworkChanges = false
+        try {
+            connectivity?.unregisterNetworkCallback(networkCallback)
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    /** Address assignment follows a network change with a delay, so wait for it to settle. */
+    private fun scheduleNetworkRecheck() {
+        mainHandler.removeCallbacks(networkRecheck)
+        mainHandler.postDelayed(networkRecheck, NETWORK_SETTLE_DELAY_MS)
+    }
+
+    /**
+     * Makes discovery listen on the interfaces that exist now, as if the app had just started
+     * on this network. The interfaces are enumerated on the discovery worker, never on the
+     * calling thread.
+     */
+    private fun rebindToCurrentNetwork() {
+        if (serviceDestroyed) return
+        discoveryLifecycle.restartWhen(DiscoveryManager::isSelectionOutdated) {
+            // Devices found through the previous interfaces may be unreachable now.
+            onDevicesChanged(emptyList())
+            notifyListeners { it.onLocalEndpointChanged() }
+            startDiscovery()
+        }
+    }
+
+    private fun isReceivingFile(): Boolean = synchronized(incomingFiles) {
+        incomingFiles.values.any { files -> files.values.any { it.status == ActiveTransferFile.Status.TRANSFERRING } }
     }
 
     fun send(uri: Uri, device: RemoteDevice) = send(listOf(uri), device)
@@ -820,6 +896,7 @@ class TransferService : Service(), DiscoveryListener {
             finishIncomingSession(sessionId, status)
             synchronized(incomingFiles) { incomingProgressGates.remove(sessionId) }
             notifyListeners { it.onIncomingSessionCompleted(sessionId) }
+            networkRebind.resume()
             if (!hasActiveTransfer && !cancellationRequested) {
                 clearTransferNotification()
             } else if (hasActiveTransfer && !cancellationRequested) {
@@ -854,6 +931,7 @@ class TransferService : Service(), DiscoveryListener {
             finishIncomingSession(sessionId, ActiveTransferFile.Status.COMPLETED)
             synchronized(incomingFiles) { incomingProgressGates.remove(sessionId) }
             notifyListeners { it.onIncomingSessionCompleted(sessionId) }
+            networkRebind.resume()
             if (!hasActiveTransfer) clearTransferNotification() else refreshNotificationState(force = true)
         }
     }
@@ -1038,6 +1116,7 @@ class TransferService : Service(), DiscoveryListener {
     override fun onDestroy() {
         serviceDestroyed = true
         discoveryLifecycle.close()
+        stopListeningForNetworkChanges()
         uploadClient.close()
         TransferServiceState.markRunning(false)
         resolveIncoming(false)
@@ -1244,6 +1323,9 @@ class TransferService : Service(), DiscoveryListener {
         private const val PROGRESS_INTERVAL_MS = 200L
         private const val METRICS_MIN_SAMPLE_MS = 500L
         private const val CANCEL_SHUTDOWN_DELAY_MS = 1500L
+        // A new network gets its addresses shortly after it connects.
+        private const val NETWORK_SETTLE_DELAY_MS = 2_000L
+        private const val TAG = "TransferService"
         // Same worker across service instances so the old listener releases the port before the next bind.
         private val discoveryWorker = Executors.newSingleThreadExecutor()
         private val verifiedHttpsFingerprints = VerifiedHttpsFingerprints()
