@@ -225,10 +225,14 @@ class TransferService : Service(), DiscoveryListener {
         discoveryManager?.refresh()
     }
 
-    /** Rebinds discovery now if the network changed without a rebind, for example while the system did not report it. */
+    /**
+     * Rebinds discovery if the network changed without a rebind, for example while the system
+     * did not report it. Goes through [networkRebind] like the system callbacks, so a file
+     * being received is not interrupted by the listener restart.
+     */
     fun recheckNetwork() {
         mainHandler.removeCallbacks(networkRecheck)
-        rebindToCurrentNetwork()
+        networkRebind.request()
     }
 
     fun recordReceivedMessage(message: String, senderAlias: String?) {
@@ -294,8 +298,10 @@ class TransferService : Service(), DiscoveryListener {
         }
     }
 
+    // Any active incoming file counts, including one still WAITING for its first bytes:
+    // its session is owned by the current listener, so restarting it would cancel the session.
     private fun isReceivingFile(): Boolean = synchronized(incomingFiles) {
-        incomingFiles.values.any { files -> files.values.any { it.status == ActiveTransferFile.Status.TRANSFERRING } }
+        incomingFiles.values.any { files -> files.values.any { it.isActive } }
     }
 
     fun send(uri: Uri, device: RemoteDevice) = send(listOf(uri), device)
