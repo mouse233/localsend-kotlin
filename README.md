@@ -102,7 +102,7 @@ In **Settings → Receive**, turning on **Auto-save** disables **Auto-save from 
 
 When the available networks change, for example after connecting to Wi-Fi or switching to another network, discovery restarts on the interfaces that exist now and the bind address follows. A file that is being received is not interrupted: the restart waits until that file is done.
 
-The **Refresh** button clears the current device list, checks the network the same way, and sends another device multicast announcement. It is useful when you want a fresh nearby-device scan or after a network change that the device did not report.
+The **Refresh** button checks the network before clearing the device list and sending a new multicast announcement. If discovery needs to restart, the new listener announces itself when it starts. During an incoming file transfer, the refresh waits until reception finishes.
 
 ## File storage and permissions
 

@@ -221,8 +221,7 @@ class TransferService : Service(), DiscoveryListener {
 
     fun refreshDevices() {
         clearTerminalDeviceStatuses()
-        recheckNetwork()
-        discoveryManager?.refresh()
+        recheckNetwork(refresh = true)
     }
 
     /**
@@ -230,9 +229,9 @@ class TransferService : Service(), DiscoveryListener {
      * did not report it. Goes through [networkRebind] like the system callbacks, so a file
      * being received is not interrupted by the listener restart.
      */
-    fun recheckNetwork() {
+    fun recheckNetwork(refresh: Boolean = false) {
         mainHandler.removeCallbacks(networkRecheck)
-        networkRebind.request()
+        networkRebind.request(refresh)
     }
 
     fun recordReceivedMessage(message: String, senderAlias: String?) {
@@ -288,9 +287,17 @@ class TransferService : Service(), DiscoveryListener {
      * on this network. The interfaces are enumerated on the discovery worker, never on the
      * calling thread.
      */
-    private fun rebindToCurrentNetwork() {
+    private fun rebindToCurrentNetwork(refresh: Boolean) {
         if (serviceDestroyed) return
-        discoveryLifecycle.restartWhen(DiscoveryManager::isSelectionOutdated) {
+        discoveryLifecycle.restartWhen({ manager ->
+            if (!manager.isSelectionOutdated()) {
+                // A replacement announces during startup. Only refresh a listener we keep.
+                if (refresh) manager.refresh()
+                false
+            } else {
+                manager.reserveForRebind { networkRebind.defer(refresh) }
+            }
+        }) {
             // Devices found through the previous interfaces may be unreachable now.
             onDevicesChanged(emptyList())
             notifyListeners { it.onLocalEndpointChanged() }

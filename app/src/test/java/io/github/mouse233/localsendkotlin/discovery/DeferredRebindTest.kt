@@ -56,4 +56,16 @@ class DeferredRebindTest {
         assertEquals(emptyList<String>(), rebinds)
         assertFalse(rebind.isPending)
     }
+
+    @Test
+    fun preservesManualRefreshUntilTheReceiverCanRestart() {
+        val requests = mutableListOf<Boolean>()
+        val deferred = DeferredRebind({ false }) { requests += it }
+        deferred.request(refresh = true)
+        deferred.defer(refresh = true)
+        deferred.defer(refresh = false)
+        deferred.resume()
+        deferred.request()
+        assertEquals(listOf(true, true, false), requests)
+    }
 }

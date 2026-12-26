@@ -2,6 +2,7 @@ package io.github.mouse233.localsendkotlin.discovery
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -12,7 +13,8 @@ import java.net.NetworkInterface
 data class LocalNetworkInterface(
     val name: String,
     val addresses: List<String>,
-    val ipv4Addresses: List<LocalIpv4Address>
+    val ipv4Addresses: List<LocalIpv4Address>,
+    val network: Network? = null
 )
 
 data class LocalIpv4Address(
@@ -71,7 +73,7 @@ object NetworkInterfaceCatalog {
     }
 
     /**
-     * Whether two selections put listeners on the same interfaces and addresses, so that they
+     * Whether two selections put listeners on the same networks, interfaces and addresses, so that they
      * need no rebind. The order in which the interfaces were enumerated does not matter.
      */
     fun sameBinding(first: List<LocalNetworkInterface>, second: List<LocalNetworkInterface>): Boolean =
@@ -84,7 +86,7 @@ object NetworkInterfaceCatalog {
     }
 
     private fun binding(networkInterface: LocalNetworkInterface) =
-        networkInterface.name to networkInterface.addresses.sorted()
+        Triple(networkInterface.name, networkInterface.addresses.sorted(), networkInterface.network)
 
     private fun displayAddress(interfaceName: String, address: InetAddress): String {
         val host = address.hostAddress ?: return address.toString()

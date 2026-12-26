@@ -7,19 +7,28 @@ package io.github.mouse233.localsendkotlin.discovery
  */
 internal class DeferredRebind(
     private val isBusy: () -> Boolean,
-    private val rebind: () -> Unit
+    private val rebind: (refresh: Boolean) -> Unit
 ) {
     @Volatile var isPending: Boolean = false
         private set
+    private var refreshPending = false
 
-    @Synchronized fun request() {
-        if (isBusy()) isPending = true else rebind()
+    @Synchronized fun request(refresh: Boolean = false) {
+        defer(refresh)
+        resume()
     }
 
-    /** Runs the pending request, if there is one and nothing blocks it any more. */
+    // Also called by the discovery worker when a session started after request().
+    @Synchronized fun defer(refresh: Boolean) {
+        isPending = true
+        refreshPending = refreshPending || refresh
+    }
+
     @Synchronized fun resume() {
         if (!isPending || isBusy()) return
         isPending = false
-        rebind()
+        val refresh = refreshPending
+        refreshPending = false
+        rebind(refresh)
     }
 }

@@ -68,6 +68,7 @@ class IncomingTransferManager internal constructor(
     // promptly. Storage and network I/O run outside it.
     private val stateLock = Any()
     private var closed = false
+    private var retiring = false
     private val pendingDecisions = HashSet<PendingDecision>()
     private val sessions = LinkedHashMap<String, Session>()
     /**
@@ -90,7 +91,7 @@ class IncomingTransferManager internal constructor(
         val decision = PendingDecision()
         val options = try {
             synchronized(stateLock) {
-                if (closed) return null
+                if (closed || retiring) return null
                 pendingDecisions.add(decision)
                 onTransferRequested(request) { options ->
                     synchronized(stateLock) {
@@ -113,7 +114,7 @@ class IncomingTransferManager internal constructor(
         // is carried in the optional preview field. They are acknowledged at
         // prepare time and must never create a .txt destination file.
         if (request.messageText() != null) {
-            return synchronized(stateLock) { if (closed) null else PrepareUploadResponse("", emptyMap()) }
+            return synchronized(stateLock) { if (closed || retiring) null else PrepareUploadResponse("", emptyMap()) }
         }
 
         val sessionId = UUID.randomUUID().toString()
@@ -125,7 +126,7 @@ class IncomingTransferManager internal constructor(
         val targets = effectiveFiles.mapValues { (_, file) -> Target(UUID.randomUUID().toString(), file) }
         val response = PrepareUploadResponse(sessionId, targets.mapValues { it.value.token })
         synchronized(stateLock) {
-            if (closed) return null
+            if (closed || retiring) return null
             sessions[sessionId] = Session(
                 targets, request.info, remoteAddress, options.receiveDirectoryUri,
                 options.saveMediaToGallery, lastActivityMillis = clock()
@@ -275,6 +276,17 @@ class IncomingTransferManager internal constructor(
         cancelledSessions[sessionId] = clock()
         abandonSession(sessionId, session)
         return session
+    }
+
+    // Check the session map and stop admission under the same lock used by prepare().
+    // The service's progress snapshot can lag behind a newly accepted session.
+    internal fun reserveForRebind(onBusy: () -> Unit): Boolean = synchronized(stateLock) {
+        if (sessions.isNotEmpty()) {
+            onBusy()
+            return false
+        }
+        retiring = true
+        true
     }
 
     /** Rejects pending decisions and cancels unfinished sessions when the server stops. */

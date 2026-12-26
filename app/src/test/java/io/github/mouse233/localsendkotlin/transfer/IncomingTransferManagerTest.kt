@@ -73,6 +73,30 @@ class IncomingTransferManagerTest {
     }
 
     @Test
+    fun retiringListenerRefusesAnOfferAcceptedWhileRebinding() {
+        var busy = false
+        requestDecision = { offer, decide ->
+            busy = !manager.reserveForRebind { }
+            decide(optionsFor(offer))
+        }
+        assertNull(manager.prepare(request("a"), "192.0.2.10"))
+        assertFalse(busy)
+        assertTrue(preparedSessions.isEmpty())
+    }
+
+    @Test
+    fun rebindCannotCancelASessionPreparedAfterTheNetworkCheckWasQueued() {
+        val session = prepare("a")
+        var deferred = false
+        assertFalse(manager.reserveForRebind { deferred = true })
+        assertTrue(deferred)
+        assertTrue(cancelEvents.isEmpty())
+        manager.cancel(session.sessionId)
+        assertTrue(manager.reserveForRebind { error("No sessions remain") })
+        assertNull(manager.prepare(request("b"), "192.0.2.10"))
+    }
+
+    @Test
     fun prepareDoesNotCreateFiles() {
         prepare("a", "b")
         assertTrue(createdSinks.isEmpty())
