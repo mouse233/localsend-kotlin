@@ -1,6 +1,9 @@
 package io.github.mouse233.localsendkotlin.model
 
+import kotlinx.serialization.Serializable
+
 /** JSON payload used by LocalSend v2 discovery and registration. */
+@Serializable
 data class DeviceInfo(
     val alias: String,
     val version: String,

@@ -1,14 +1,18 @@
 package io.github.mouse233.localsendkotlin.model
 
-import com.google.gson.Gson
-import com.google.gson.JsonObject
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DeviceInfoPayloadTest {
-    private val gson = Gson()
     private val completeJson = """
         {
           "alias": "Nice Orange",
@@ -22,6 +26,15 @@ class DeviceInfoPayloadTest {
           "announce": true
         }
     """.trimIndent()
+
+    @Test
+    fun discoveryPreservesFalseFlagsAndOmitsAbsentDetails() {
+        val device = parse(completeJson)!!.copy(download = false, deviceModel = null, announce = null)
+        val message = localSendJson.encodeToJsonElement(device).jsonObject
+        assertEquals(setOf("alias", "version", "deviceType", "fingerprint", "port", "protocol", "download"), message.keys)
+        assertEquals(JsonPrimitive(false), message["download"])
+        assertEquals(device, parse(JsonObject(message + ("extension" to JsonPrimitive(true))).toString()))
+    }
 
     @Test
     fun completeDeviceJsonIsConverted() {
@@ -50,7 +63,7 @@ class DeviceInfoPayloadTest {
 
     @Test
     fun explicitNullRequiredFieldIsRejected() {
-        val json = gson.fromJson(completeJson, JsonObject::class.java).apply { add("alias", null) }
+        val json = JsonObject(Json.parseToJsonElement(completeJson).jsonObject + ("alias" to JsonNull))
         assertNull(parse(json.toString()))
     }
 
@@ -64,8 +77,8 @@ class DeviceInfoPayloadTest {
     }
 
     private fun parse(json: String): DeviceInfo? =
-        gson.fromJson(json, DeviceInfoPayload::class.java)?.toDeviceInfo()
+        localSendJson.decodeFromString<DeviceInfoPayload?>(json)?.toDeviceInfo()
 
     private fun without(vararg fields: String): String =
-        gson.fromJson(completeJson, JsonObject::class.java).apply { fields.forEach { remove(it) } }.toString()
+        JsonObject(Json.parseToJsonElement(completeJson).jsonObject - fields.toSet()).toString()
 }

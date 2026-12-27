@@ -1,26 +1,25 @@
 package io.github.mouse233.localsendkotlin.discovery
 
 import android.util.Log
-import com.google.gson.Gson
 import io.github.mouse233.localsendkotlin.model.RegisterResponse
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
 import io.github.mouse233.localsendkotlin.security.TlsIdentity
+import java.net.InetSocketAddress
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLSocket
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.TimeUnit
-import java.net.InetSocketAddress
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.HostnameVerifier
 
 /** Resolves a manually entered host and port into a LocalSend peer. */
 class ManualDeviceConnector(
     private val context: android.content.Context,
     private val identity: LocalIdentity = LocalIdentity(context)
 ) {
-    private val gson = Gson()
     private val settings = io.github.mouse233.localsendkotlin.settings.AppSettings(context)
     private val sslContext = identity.tlsIdentity.createSslContext()
     private val httpClient = createHttpClient()
@@ -50,7 +49,7 @@ class ManualDeviceConnector(
     private fun register(endpoint: ManualEndpoint, protocol: String): RemoteDevice {
         val request = Request.Builder()
             .url(endpoint.url(protocol, LocalSendProtocol.REGISTER_PATH))
-            .post(gson.toJson(identity.deviceInfo()).toRequestBody(JSON))
+            .post(localSendJson.encodeToString(identity.deviceInfo()).toRequestBody(JSON))
             .build()
         val client = if (protocol == "https") httpsClient else httpClient
         client.newCall(request).execute().use { response ->
@@ -59,7 +58,7 @@ class ManualDeviceConnector(
                 response.handshake?.peerCertificates?.firstOrNull()?.let(TlsIdentity::certificateFingerprint)
                     ?: readPeerFingerprint(endpoint)
             } else null
-            val body = gson.fromJson(response.body?.charStream(), RegisterResponse::class.java)
+            val body = response.body?.let { localSendJson.decodeFromString<RegisterResponse>(it.string()) }
                 ?: throw IllegalStateException("设备响应无效")
             val version = body.version ?: throw IllegalStateException("设备版本未知")
             if (version.substringBefore('.') != LocalSendProtocol.VERSION.substringBefore('.')) {

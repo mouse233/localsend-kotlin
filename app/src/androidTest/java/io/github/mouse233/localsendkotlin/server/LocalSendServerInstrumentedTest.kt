@@ -2,33 +2,32 @@ package io.github.mouse233.localsendkotlin.server
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.gson.Gson
-import com.google.gson.JsonObject
 import fi.iki.elonen.NanoHTTPD
 import io.github.mouse233.localsendkotlin.discovery.LocalIdentity
 import io.github.mouse233.localsendkotlin.model.DeviceInfo
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
 import io.github.mouse233.localsendkotlin.security.TlsIdentity
 import io.github.mouse233.localsendkotlin.transfer.IncomingTransferManager
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.IOException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class LocalSendServerInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val gson = Gson()
     private val tlsIdentity = LocalIdentity(context).tlsIdentity
     private var device = DeviceInfo("小米 LocalSend", "2.0", "Xiaomi", "mobile", "http-device-id", 53317, "http")
     private val registrations = AtomicInteger()
@@ -85,7 +84,7 @@ class LocalSendServerInstrumentedTest {
         // Adding GET /info must preserve two-way registration.
         client.newCall(registrationRequest(device.copy(fingerprint = "remote-http-id"))).execute().use {
             assertEquals(200, it.code)
-            assertEquals(device.fingerprint, gson.fromJson(it.body.string(), JsonObject::class.java)["fingerprint"].asString)
+            assertEquals(device.fingerprint, JSONObject(it.body.string()).getString("fingerprint"))
         }
         assertEquals(1, registrations.get())
     }
@@ -133,7 +132,7 @@ class LocalSendServerInstrumentedTest {
             onFileReceived = { _, _, _, _, _ -> transferEvents.incrementAndGet() }
         )
         server = LocalSendServer(
-            gson, tlsIdentity, { device }, { _, _ -> registrations.incrementAndGet() }, transfers,
+            tlsIdentity, { device }, { _, _ -> registrations.incrementAndGet() }, transfers,
             port = 0, encryptionEnabled = encrypted, bindAddress = "127.0.0.1",
             receivePin = { pinQueries.incrementAndGet(); "123456" },
             onTransferCancelled = { transferEvents.incrementAndGet() }
@@ -159,13 +158,13 @@ class LocalSendServerInstrumentedTest {
         client.newCall(Request.Builder().url(baseUrl + LocalSendProtocol.INFO_PATH).build()).execute().use {
             assertEquals(200, it.code)
             assertEquals("application/json; charset=utf-8", it.header("Content-Type"))
-            val json = gson.fromJson(it.body.string(), JsonObject::class.java)
-            assertEquals(device.alias, json["alias"].asString)
-            assertEquals(device.version, json["version"].asString)
-            assertEquals(device.deviceModel, json["deviceModel"]?.asString)
-            assertEquals(device.deviceType, json["deviceType"]?.asString)
-            assertEquals(expectedFingerprint, json["fingerprint"].asString)
-            assertEquals(false, json["download"].asBoolean)
+            val json = JSONObject(it.body.string())
+            assertEquals(device.alias, json.getString("alias"))
+            assertEquals(device.version, json.getString("version"))
+            assertEquals(device.deviceModel, json.optString("deviceModel", null))
+            assertEquals(device.deviceType, json.optString("deviceType", null))
+            assertEquals(expectedFingerprint, json.getString("fingerprint"))
+            assertEquals(false, json.getBoolean("download"))
             // Read the raw SSLSession above: OkHttp's cleaned chain can be empty
             // for self-signed certificates with this trust manager.
             if (device.protocol == "https") assertEquals(expectedFingerprint, peerFingerprint.get())
@@ -174,6 +173,6 @@ class LocalSendServerInstrumentedTest {
 
     private fun registrationRequest(info: DeviceInfo): Request = Request.Builder()
         .url(baseUrl + LocalSendProtocol.REGISTER_PATH)
-        .post(gson.toJson(info).toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .post(localSendJson.encodeToString(info).toRequestBody("application/json; charset=utf-8".toMediaType()))
         .build()
 }

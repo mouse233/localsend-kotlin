@@ -1,12 +1,9 @@
 package io.github.mouse233.localsendkotlin.model
 
-/**
- * Device JSON received from the network (multicast, register, prepare-upload).
- *
- * Gson does not call Kotlin constructors, so a missing field would otherwise become
- * null inside a non-null [DeviceInfo] property and fail later, often on the main
- * thread. Every field is nullable here and validated once by [toDeviceInfo].
- */
+import kotlinx.serialization.Serializable
+
+/** Validate incomplete network input before it reaches the transfer manager or UI. */
+@Serializable
 data class DeviceInfoPayload(
     val alias: String?,
     val version: String?,

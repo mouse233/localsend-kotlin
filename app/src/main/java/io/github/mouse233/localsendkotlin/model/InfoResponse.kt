@@ -1,6 +1,9 @@
 package io.github.mouse233.localsendkotlin.model
 
+import kotlinx.serialization.Serializable
+
 /** The device information response specified by LocalSend Protocol v2.2 section 6.1. */
+@Serializable
 data class InfoResponse(
     val alias: String,
     val version: String,

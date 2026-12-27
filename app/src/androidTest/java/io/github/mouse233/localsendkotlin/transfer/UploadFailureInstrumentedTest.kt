@@ -2,8 +2,6 @@ package io.github.mouse233.localsendkotlin.transfer
 
 import androidx.core.content.FileProvider
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.gson.Gson
-import com.google.gson.JsonParser
 import fi.iki.elonen.NanoHTTPD
 import io.github.mouse233.localsendkotlin.discovery.LocalIdentity
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
@@ -12,6 +10,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,16 +24,15 @@ class UploadFailureInstrumentedTest {
         val errors = CountDownLatch(1)
         val cancelled = LinkedBlockingQueue<String>()
         val uploadClient = UploadClient(context, LocalIdentity(context))
-        val gson = Gson()
         val server = object : NanoHTTPD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response = when (session.uri) {
                 LocalSendProtocol.PREPARE_UPLOAD_PATH -> {
                     val requestBody = mutableMapOf<String, String>()
                     session.parseBody(requestBody)
-                    val files = JsonParser.parseString(requestBody.getValue("postData")).asJsonObject.getAsJsonObject("files")
-                    val fileId = files.entrySet().single().key
+                    val files = JSONObject(requestBody.getValue("postData")).getJSONObject("files")
+                    val fileId = files.keys().asSequence().single()
                     val response = mapOf("sessionId" to "test-session", "files" to mapOf(fileId to "test-token"))
-                    newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(response))
+                    newFixedLengthResponse(Response.Status.OK, "application/json", JSONObject(response).toString())
                 }
                 LocalSendProtocol.UPLOAD_PATH -> {
                     val length = session.headers.getValue("content-length").toInt()

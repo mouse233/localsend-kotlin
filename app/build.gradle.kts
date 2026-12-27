@@ -11,6 +11,7 @@ import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 abstract class GenerateAppDocuments : DefaultTask() {
@@ -81,7 +82,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             if (releaseSigningEnabled) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -115,7 +116,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.recyclerview)
     implementation(libs.markwon.core)
-    implementation(libs.gson)
+    implementation(libs.serialization.json)
     implementation(libs.nanhttpd)
     implementation(libs.okhttp)
     implementation(libs.bouncycastle.prov)

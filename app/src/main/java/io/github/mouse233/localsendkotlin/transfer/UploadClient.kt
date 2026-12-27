@@ -2,40 +2,43 @@ package io.github.mouse233.localsendkotlin.transfer
 
 import android.content.ContentResolver
 import android.content.Context
-import androidx.annotation.StringRes
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import com.google.gson.Gson
+import androidx.annotation.StringRes
+import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.discovery.LocalIdentity
+import io.github.mouse233.localsendkotlin.model.DeviceInfo
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
-import io.github.mouse233.localsendkotlin.R
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
-import okhttp3.Call
-import okhttp3.HttpUrl
-import okhttp3.MediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.Response
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.RequestBody.Companion.toRequestBody
-import okio.BufferedSink
-import java.security.MessageDigest
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import okhttp3.Call
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.BufferedSink
 
 class UploadClient(
     context: Context,
@@ -47,7 +50,6 @@ class UploadClient(
     private val resolver: ContentResolver = appContext.contentResolver
     private val settings = AppSettings(appContext)
     private val httpClient = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
-    private val gson = Gson()
     private val preparationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uploadExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val batchUploadExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_RECIPIENT_UPLOADS)
@@ -250,7 +252,7 @@ class UploadClient(
         }.build()
         val request = Request.Builder()
             .url(prepareUrl)
-            .post(gson.toJson(PrepareRequest(identity.deviceInfo(), files.associateBy { it.id })).toRequestBody(JSON))
+            .post(localSendJson.encodeToString(PrepareRequest(identity.deviceInfo(), files.associateBy { it.id })).toRequestBody(JSON))
             .build()
         // The receiver answers prepare-upload only after a person accepts or declines,
         // so this response must not use the short read timeout of data requests.
@@ -261,7 +263,7 @@ class UploadClient(
             if (response.code == 204) return@execute PrepareResult.NoTransfer
             if (!response.isSuccessful) throw IllegalStateException(text(R.string.upload_request_rejected, response.code))
             PrepareResult.Success(
-                gson.fromJson(response.body?.charStream(), PrepareResponse::class.java)
+                response.body?.let { localSendJson.decodeFromString<PrepareResponse>(it.string()) }
                     ?: throw IllegalStateException(text(R.string.upload_invalid_response))
             )
         }
@@ -327,7 +329,7 @@ class UploadClient(
                 if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
             }
         }.getOrNull() ?: -1L
-        val info = FileInfo("", uri, name, size, resolver.getType(uri) ?: "application/octet-stream", null, preview)
+        val info = FileInfo("", name, size, resolver.getType(uri) ?: "application/octet-stream", null, preview, uri)
         return PreparedLocalFile(info, lastModified)
     }
 
@@ -468,14 +470,25 @@ class UploadClient(
         val fileType: String? = null,
         val messageText: String? = null
     )
-    private data class PrepareRequest(val info: Any, val files: Map<String, FileInfo>)
+    @Serializable
+    private data class PrepareRequest(val info: DeviceInfo, val files: Map<String, FileInfo>)
+    @Serializable
     private data class PrepareResponse(val sessionId: String, val files: Map<String, String>)
     private sealed interface PrepareResult {
         data class Success(val response: PrepareResponse) : PrepareResult
         data object NoTransfer : PrepareResult
         data object PinRequired : PrepareResult
     }
-    private data class FileInfo(val id: String, val uri: Uri, val fileName: String, val size: Long, val fileType: String, val sha256: String?, val preview: String? = null)
+    @Serializable
+    private data class FileInfo(
+        val id: String,
+        val fileName: String,
+        val size: Long,
+        val fileType: String,
+        val sha256: String?,
+        val preview: String? = null,
+        @Transient val uri: Uri = Uri.EMPTY
+    )
     private fun FileInfo.toQueueFile() = QueueFile(id, fileName, size, uri, fileType, preview)
     private inner class StreamBody(private val type: String, private val length: Long, private val source: () -> java.io.InputStream, private val progress: (Long) -> Unit, private val shouldCancel: () -> Boolean) : RequestBody() {
         override fun contentType(): MediaType? = type.toMediaTypeOrNull()

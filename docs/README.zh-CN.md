@@ -32,7 +32,7 @@
 - **构建**使用 Gradle 9.9.3（Kotlin DSL）和 Android Gradle Plugin 9.5.3（内置 Kotlin 2.2.10）。
 - **界面**使用 Android Activity、原生 View、XML 布局、AndroidX Core KTX 1.17.0 和 RecyclerView 1.4.0。应用内的 Markdown 更新日志由 Markwon 4.6.2 渲染。
 - **网络**使用 OkHttp 5.5.1 发起 HTTP/HTTPS 请求并流式上传，使用 NanoHTTPD 2.3.1 提供内嵌服务。
-- **协议与 TLS** 使用 Gson 2.14.0 编解码 JSON，使用 Bouncy Castle 1.70 生成设备证书。
+- **协议与 TLS** 使用 kotlinx.serialization 编解码 JSON，使用 Bouncy Castle 1.70 生成设备证书。
 - **存储**使用 Android 存储访问框架选择文件和目录，在 Android 10 及以上通过 MediaStore 保存到公共下载目录。
 - **测试**使用 JUnit 4 运行本地单元测试，使用 AndroidX Test 和 Espresso 运行设备端测试。
 

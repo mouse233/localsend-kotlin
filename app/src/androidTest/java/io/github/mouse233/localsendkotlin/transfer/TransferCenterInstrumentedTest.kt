@@ -40,8 +40,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
-import com.google.gson.Gson
-import com.google.gson.JsonObject
 import fi.iki.elonen.NanoHTTPD
 import io.github.mouse233.localsendkotlin.BuildConfig
 import io.github.mouse233.localsendkotlin.MainActivity
@@ -65,6 +63,7 @@ import java.util.concurrent.TimeUnit
 import org.hamcrest.CoreMatchers.allOf
 import org.hamcrest.CoreMatchers.not
 import org.hamcrest.Matcher
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -369,6 +368,8 @@ class TransferCenterInstrumentedTest {
             assertTrue(context.bindService(Intent(context, TransferService::class.java), connection, Context.BIND_AUTO_CREATE))
             try {
                 assertTrue(connected.await(10, TimeUnit.SECONDS))
+                // Earlier tests can leave finished sessions in the running foreground service.
+                instrumentation.runOnMainSync { service.clearFinishedTransferSessions() }
                 block(service)
             } finally {
                 context.unbindService(connection)
@@ -536,14 +537,13 @@ class TransferCenterInstrumentedTest {
             LocalSendProtocol.PREPARE_UPLOAD_PATH -> {
                 val body = mutableMapOf<String, String>()
                 session.parseBody(body)
-                val gson = Gson()
-                val fileIds = gson.fromJson(body.getValue("postData"), JsonObject::class.java).getAsJsonObject("files").keySet()
+                val fileIds = JSONObject(body.getValue("postData")).getJSONObject("files").keys().asSequence().toList()
                 prepareRequested.countDown()
                 if (!releasePrepare.await(10, TimeUnit.SECONDS)) {
                     newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Preparation timed out")
                 } else {
                     val prepared = mapOf("sessionId" to sessionId, "files" to fileIds.associateWith { "token" })
-                    newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(prepared))
+                    newFixedLengthResponse(Response.Status.OK, "application/json", JSONObject(prepared).toString())
                 }
             }
             LocalSendProtocol.UPLOAD_PATH -> {

@@ -1,27 +1,26 @@
 package io.github.mouse233.localsendkotlin.server
 
-import com.google.gson.Gson
+import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import io.github.mouse233.localsendkotlin.model.DeviceInfo
 import io.github.mouse233.localsendkotlin.model.DeviceInfoPayload
 import io.github.mouse233.localsendkotlin.model.InfoResponse
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
-import io.github.mouse233.localsendkotlin.security.TlsIdentity
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
 import io.github.mouse233.localsendkotlin.security.PinAuthenticator
+import io.github.mouse233.localsendkotlin.security.TlsIdentity
 import io.github.mouse233.localsendkotlin.transfer.IncomingTransferManager
 import io.github.mouse233.localsendkotlin.transfer.PrepareUploadPayload
+import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
-import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.HashMap
-import android.util.Log
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 /** Minimal HTTP server needed for LocalSend's two-way device discovery. */
 class LocalSendServer(
-    private val gson: Gson,
     tlsIdentity: TlsIdentity,
     private val localDevice: () -> DeviceInfo,
     private val onDeviceRegistered: (DeviceInfo, String) -> Unit,
@@ -63,7 +62,7 @@ class LocalSendServer(
                 return newFixedLengthResponse(
                     Response.Status.OK,
                     "application/json; charset=utf-8",
-                    gson.toJson(InfoResponse.from(localDevice()))
+                    localSendJson.encodeToString(InfoResponse.from(localDevice()))
                 )
             }
             if (session.method != Method.POST) {
@@ -77,7 +76,7 @@ class LocalSendServer(
                 Log.w(TAG, "Rejecting unknown route: ${session.uri}")
                 return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
             }
-            val device = gson.fromJson(readUtf8Body(session), DeviceInfoPayload::class.java)
+            val device = localSendJson.decodeFromString<DeviceInfoPayload?>(readUtf8Body(session))
                 ?.toDeviceInfo() ?: return badRequest()
             if (!validIdentity(device)) return forbidden()
 
@@ -85,7 +84,7 @@ class LocalSendServer(
             newFixedLengthResponse(
                 Response.Status.OK,
                 "application/json; charset=utf-8",
-                gson.toJson(localDevice())
+                localSendJson.encodeToString(localDevice())
             )
         } catch (exception: Exception) {
             Log.e(TAG, "LocalSend request failed: ${session.uri}", exception)
@@ -109,7 +108,7 @@ class LocalSendServer(
 
     private fun prepareUpload(session: IHTTPSession): Response {
         checkPin(session)?.let { return it }
-        val request = gson.fromJson(readUtf8Body(session), PrepareUploadPayload::class.java)?.toRequest() ?: return badRequest()
+        val request = localSendJson.decodeFromString<PrepareUploadPayload?>(readUtf8Body(session))?.toRequest() ?: return badRequest()
         Log.i(TAG, "Prepare upload: files=${request.files.size} ids=${request.files.keys}")
         if (!validIdentity(request.info)) {
             Log.w(TAG, "Prepare upload rejected because client identity did not match TLS certificate")
@@ -124,7 +123,7 @@ class LocalSendServer(
         if (response.files.isEmpty()) {
             return newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
         }
-        return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", gson.toJson(response))
+        return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", localSendJson.encodeToString(response))
     }
 
     /** LocalSend v2.1 authenticates the prepare request with a query parameter. */

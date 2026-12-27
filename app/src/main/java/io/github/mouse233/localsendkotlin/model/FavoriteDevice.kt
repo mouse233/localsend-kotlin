@@ -1,6 +1,9 @@
 package io.github.mouse233.localsendkotlin.model
 
+import kotlinx.serialization.Serializable
+
 /** A persisted device bookmark. The certificate fingerprint is the stable identity. */
+@Serializable
 data class FavoriteDevice(
     val fingerprint: String,
     val alias: String,

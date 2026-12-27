@@ -1,15 +1,18 @@
 package io.github.mouse233.localsendkotlin.transfer
 
-import com.google.gson.Gson
-import com.google.gson.JsonNull
-import com.google.gson.JsonObject
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PrepareUploadPayloadTest {
-    private val gson = Gson()
 
     /** Shape sent by the official LocalSend client, including the optional metadata object. */
     private val officialJson = """
@@ -63,10 +66,10 @@ class PrepareUploadPayloadTest {
     fun textMessageKeepsItsPreview() {
         val json = mutate { files ->
             files.remove("file-2")
-            files.getAsJsonObject("file-1").apply {
-                addProperty("fileName", "message.txt")
-                addProperty("fileType", "text/plain")
-                addProperty("preview", "hello")
+            files.updateFile("file-1") {
+                put("fileName", JsonPrimitive("message.txt"))
+                put("fileType", JsonPrimitive("text/plain"))
+                put("preview", JsonPrimitive("hello"))
             }
         }
         assertEquals("hello", parse(json)!!.messageText())
@@ -77,60 +80,65 @@ class PrepareUploadPayloadTest {
         // A single file without fileType used to crash messageText() on the main thread.
         val json = mutate { files ->
             files.remove("file-2")
-            files.getAsJsonObject("file-1").remove("fileType")
+            files.updateFile("file-1") { remove("fileType") }
         }
         assertNull(parse(json))
     }
 
     @Test
     fun fileWithoutNameIsRejected() {
-        assertNull(parse(mutate { it.getAsJsonObject("file-2").remove("fileName") }))
+        assertNull(parse(mutate { it.updateFile("file-2") { remove("fileName") } }))
     }
 
     @Test
     fun fileWithoutSizeIsRejected() {
-        assertNull(parse(mutate { it.getAsJsonObject("file-2").remove("size") }))
+        assertNull(parse(mutate { it.updateFile("file-2") { remove("size") } }))
     }
 
     @Test
     fun negativeSizeIsRejected() {
-        assertNull(parse(mutate { it.getAsJsonObject("file-2").addProperty("size", -1) }))
+        assertNull(parse(mutate { it.updateFile("file-2") { put("size", JsonPrimitive(-1)) } }))
     }
 
     @Test
     fun nullFileEntryIsRejected() {
-        assertNull(parse(mutate { it.add("file-2", JsonNull.INSTANCE) }))
+        assertNull(parse(mutate { it["file-2"] = JsonNull }))
     }
 
     @Test
     fun mismatchedFileIdIsRejected() {
-        assertNull(parse(mutate { it.getAsJsonObject("file-2").addProperty("id", "file-1") }))
+        assertNull(parse(mutate { it.updateFile("file-2") { put("id", JsonPrimitive("file-1")) } }))
     }
 
     @Test
     fun missingFileIdFallsBackToMapKey() {
-        val request = parse(mutate { it.getAsJsonObject("file-2").remove("id") })!!
+        val request = parse(mutate { it.updateFile("file-2") { remove("id") } })!!
         assertEquals("file-2", request.files.getValue("file-2").id)
     }
 
     @Test
     fun emptyFilesAreRejected() {
-        assertNull(parse(mutate { files -> files.keySet().toList().forEach(files::remove) }))
+        assertNull(parse(mutate { files -> files.clear() }))
     }
 
     @Test
     fun missingOrIncompleteSenderIsRejected() {
-        val root = gson.fromJson(officialJson, JsonObject::class.java)
-        assertNull(parse(root.deepCopy().apply { remove("info") }.toString()))
-        assertNull(parse(root.deepCopy().apply { getAsJsonObject("info").remove("alias") }.toString()))
+        val root = Json.parseToJsonElement(officialJson).jsonObject
+        assertNull(parse(JsonObject(root - "info").toString()))
+        assertNull(parse(JsonObject(root + ("info" to JsonObject(root.getValue("info").jsonObject - "alias"))).toString()))
     }
 
     private fun parse(json: String): IncomingTransferManager.PrepareUploadRequest? =
-        gson.fromJson(json, PrepareUploadPayload::class.java)?.toRequest()
+        localSendJson.decodeFromString<PrepareUploadPayload?>(json)?.toRequest()
 
-    private fun mutate(change: (JsonObject) -> Unit): String {
-        val root = gson.fromJson(officialJson, JsonObject::class.java)
-        change(root.getAsJsonObject("files"))
-        return root.toString()
+    private fun MutableMap<String, JsonElement>.updateFile(id: String, change: MutableMap<String, JsonElement>.() -> Unit) {
+        this[id] = JsonObject(getValue(id).jsonObject.toMutableMap().apply(change))
+    }
+
+    private fun mutate(change: (MutableMap<String, JsonElement>) -> Unit): String {
+        val root = Json.parseToJsonElement(officialJson).jsonObject
+        val files = root.getValue("files").jsonObject.toMutableMap()
+        change(files)
+        return JsonObject(root + ("files" to JsonObject(files))).toString()
     }
 }
