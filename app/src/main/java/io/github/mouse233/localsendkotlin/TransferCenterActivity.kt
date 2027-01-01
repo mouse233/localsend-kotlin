@@ -279,14 +279,14 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
         val uri = file.uri ?: return
         fileActionExecutor.execute {
             val access = TransferFileActions.checkReadable(this, uri, file.fileName, file.totalBytes, file.mimeType)
-            val target = if (access is TransferFileActions.FileAccessResult.Readable) {
-                TransferFileActions.resolveFolderTarget(this, uri)
+            val launch = if (access is TransferFileActions.FileAccessResult.Readable) {
+                TransferFileActions.resolveFolderTarget(this, uri)?.let { TransferFileActions.prepareFolderLaunch(this, it) }
             } else null
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 when (access) {
                     is TransferFileActions.FileAccessResult.Readable -> {
-                        val result = target?.let { TransferFileActions.openFolderTarget(this, it) }
+                        val result = launch?.let { TransferFileActions.openFolderTarget(this, it) }
                             ?: TransferFileActions.ActionResult.Failure(R.string.open_directory_failed)
                         if (result is TransferFileActions.ActionResult.Failure) {
                             Toast.makeText(this, result.messageRes, Toast.LENGTH_SHORT).show()
