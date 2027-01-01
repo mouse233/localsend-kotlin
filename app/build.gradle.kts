@@ -81,6 +81,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Installs beside a release build, which is signed with a different key.
+            // The launcher name is overridden in src/debug/res.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             if (releaseSigningEnabled) {

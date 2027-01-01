@@ -85,6 +85,8 @@ The debug APK is generated at:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
+Debug builds appear as `lkdebug`, use the `.debug` application ID suffix, and install beside a release build with separate settings and data.
+
 The project can also be opened in Android Studio and run with the `app` configuration.
 
 ## Usage
