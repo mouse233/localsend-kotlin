@@ -41,6 +41,7 @@ import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.model.finalizeOutgoingSessions
 import io.github.mouse233.localsendkotlin.model.isFinishedTransferSession
+import io.github.mouse233.localsendkotlin.model.removeFinishedTransferSession
 import io.github.mouse233.localsendkotlin.model.removeFinishedTransferSessions
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -61,6 +62,7 @@ class TransferService : Service(), DiscoveryListener {
         fun onActiveTransfersRestored(files: List<ActiveTransferFile>)
         fun onTransferHistoryChanged() = Unit
         fun onTransferHistoryClearFailed() = Unit
+        fun onSessionRemovalFailed() = Unit
         fun onDeviceSendStatusesChanged(statuses: Map<String, DeviceSendStatus>) = Unit
         /** Discovery now listens on other interfaces, so its bind address changed. */
         fun onLocalEndpointChanged() = Unit
@@ -242,6 +244,74 @@ class TransferService : Service(), DiscoveryListener {
         restoredTransfers = emptyList()
         scheduleTransferHistoryExpiry()
         clearTerminalDeviceStatuses()
+        notifyListeners { it.onTransferHistoryChanged() }
+    }
+
+    /** The selected file identifies its entire session, even if the peer reuses its id. */
+    internal fun removeFinishedTransferSession(selected: ActiveTransferFile) {
+        if (serviceDestroyed) return
+        val sequence = selected.sessionSequence
+        if (restoredTransfers.any { it.sessionSequence == sequence }) {
+            deleteSavedSession(selected)
+            return
+        }
+
+        val incoming = selected.direction == ActiveTransferFile.Direction.INCOMING
+        val sessions = if (incoming) incomingFiles else outgoingFiles
+        synchronized(sessions) {
+            val files = sessions[selected.sessionId]?.values ?: return
+            if (files.firstOrNull()?.sessionSequence != sequence || !files.isFinishedTransferSession()) return
+            if (!incoming && selected.sessionId in outgoingSessionsInProgress) return
+            // Insert and delete are submitted under the same session lock to a FIFO worker.
+            if (files.first().finishedAtMillis != null) {
+                deleteSavedSession(selected)
+                return
+            }
+            if (!removeLiveSessionLocked(selected)) return
+        }
+        onSessionRemoved()
+    }
+
+    private fun deleteSavedSession(selected: ActiveTransferFile) {
+        historyWorker.execute {
+            try {
+                transferHistory.deleteSession(selected.sessionSequence)
+            } catch (failure: Exception) {
+                Log.w(HISTORY_LOG_TAG, "Could not remove transfer session", failure)
+                notifyListeners { it.onSessionRemovalFailed() }
+                return@execute
+            }
+            mainHandler.post {
+                if (serviceDestroyed) return@post
+                if (restoredTransfers.any { it.sessionSequence == selected.sessionSequence }) {
+                    restoredTransfers = restoredTransfers.filterNot { it.sessionSequence == selected.sessionSequence }
+                } else {
+                    val sessions = if (selected.direction == ActiveTransferFile.Direction.INCOMING) incomingFiles else outgoingFiles
+                    synchronized(sessions) {
+                        if (!removeLiveSessionLocked(selected)) return@post
+                    }
+                }
+                onSessionRemoved()
+            }
+        }
+    }
+
+    /** A delayed database callback must never remove a replacement with the same peer id. */
+    private fun removeLiveSessionLocked(selected: ActiveTransferFile): Boolean {
+        val id = selected.sessionId
+        if (selected.direction == ActiveTransferFile.Direction.INCOMING) {
+            return removeFinishedTransferSession(incomingFiles, id, selected.sessionSequence)
+        }
+        if (!removeFinishedTransferSession(outgoingFiles, id, selected.sessionSequence, outgoingSessionsInProgress.keys)) return false
+        outgoingTargets.remove(id)
+        outgoingSessionLeases.remove(id)?.let { lease ->
+            historyWorker.execute { SendResourceStore.releaseLease(this, lease) }
+        }
+        return true
+    }
+
+    private fun onSessionRemoved() {
+        scheduleTransferHistoryExpiry()
         notifyListeners { it.onTransferHistoryChanged() }
     }
 

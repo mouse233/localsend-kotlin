@@ -141,9 +141,9 @@
     <string name="transfer_sort_order">排序方式</string>
     <string name="transfer_sort_newest_first">最新在前</string>
     <string name="transfer_sort_oldest_first">最早在前</string>
-    <string name="transfer_clear_history">清空历史</string>
-    <string name="transfer_clear_history_title">清空传输历史？</string>
-    <string name="transfer_clear_history_message">将移除传输中心里已成功、已失败和已取消的会话记录。</string>
+    <string name="transfer_clear_history">清空已结束会话</string>
+    <string name="transfer_clear_history_title">清空已结束会话？</string>
+    <string name="transfer_clear_history_message">将从传输中心移除所有已成功、已失败和已取消的会话。正在传输和排队的会话、「历史」中的接收记录及已接收的文件都会保留。</string>
     <string name="transfer_session_sending">发送会话</string>
     <string name="transfer_checksum_progress">正在计算校验和（%1$d/%2$d）</string>
     <string name="transfer_session_receiving">接收会话</string>
@@ -292,7 +292,7 @@
     <string name="send_again_partial">已加入 %1$d 个文件，%2$d 个文件不可用</string>
     <string name="send_again_unavailable">该传输中的文件已不可用</string>
     <string name="notification_uploading_multiple">正在发送文件（%1$d 台设备）</string>
-    <string name="transfer_history_retention">保留传输记录</string>
+    <string name="transfer_history_retention">保留传输中心会话</string>
     <string name="transfer_history_default_summary">仅本次运行（默认）</string>
     <string name="transfer_history_service_only">仅本次运行（默认）</string>
     <string name="transfer_history_one_hour">1 小时</string>
@@ -300,5 +300,9 @@
     <string name="transfer_history_one_week">7 天</string>
     <string name="transfer_history_thirty_days">30 天</string>
     <string name="transfer_history_forever">永久</string>
-    <string name="transfer_clear_history_failed">无法清空传输记录</string>
+    <string name="remove_session">移除此会话</string>
+    <string name="remove_session_title">移除此会话？</string>
+    <string name="remove_session_message">将从传输中心移除此会话及其全部文件条目。「历史」中的接收记录和已接收的文件都会保留。</string>
+    <string name="remove_session_failed">无法移除此会话，请重试</string>
+    <string name="transfer_clear_history_failed">无法清空已结束会话，请重试</string>
 </resources>

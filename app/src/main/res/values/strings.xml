@@ -3,9 +3,9 @@
     <string name="transfer_sort_order">Sort order</string>
     <string name="transfer_sort_newest_first">Newest to oldest</string>
     <string name="transfer_sort_oldest_first">Oldest to newest</string>
-    <string name="transfer_clear_history">Clear history</string>
-    <string name="transfer_clear_history_title">Clear transfer history?</string>
-    <string name="transfer_clear_history_message">Remove successful, failed, and cancelled sessions from Transfer center.</string>
+    <string name="transfer_clear_history">Clear finished sessions</string>
+    <string name="transfer_clear_history_title">Clear finished sessions?</string>
+    <string name="transfer_clear_history_message">Remove all successful, failed and cancelled sessions from the Transfer center. Active and queued sessions, entries in History and received files will be kept.</string>
     <string name="favorites">Favorites</string>
     <string name="favorites_empty">No favorite devices yet.</string>
     <string name="new_favorite_device">NEW</string>
@@ -91,7 +91,7 @@
     <string name="send_again_partial">Added %1$d files; %2$d unavailable</string>
     <string name="send_again_unavailable">No files from this transfer are available</string>
     <string name="notification_uploading_multiple">Sending files (%1$d recipients)</string>
-    <string name="transfer_history_retention">Keep transfer records</string>
+    <string name="transfer_history_retention">Keep transfer sessions</string>
     <string name="transfer_history_default_summary">This run only (default)</string>
     <string name="transfer_history_service_only">This run only (default)</string>
     <string name="transfer_history_one_hour">1 hour</string>
@@ -99,5 +99,9 @@
     <string name="transfer_history_one_week">7 days</string>
     <string name="transfer_history_thirty_days">30 days</string>
     <string name="transfer_history_forever">Forever</string>
-    <string name="transfer_clear_history_failed">Could not clear transfer records</string>
+    <string name="remove_session">Remove this session</string>
+    <string name="remove_session_title">Remove this session?</string>
+    <string name="remove_session_message">Remove this session and all its file entries from the Transfer center. Entries in History and received files will be kept.</string>
+    <string name="remove_session_failed">Could not remove this session. Try again.</string>
+    <string name="transfer_clear_history_failed">Could not clear finished sessions. Try again.</string>
 </resources>

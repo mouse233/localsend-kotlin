@@ -18,6 +18,11 @@ internal class TransferHistoryStore(
 ) : SQLiteOpenHelper(context.applicationContext, databaseName, null, 1) {
     private val appContext = context.applicationContext
 
+    // The service loads once, then queues inserts and deletes on the same worker.
+    // Peer-provided session ids never identify database rows.
+    private data class Row(val id: Long, val finishedAt: Long)
+    private val rowsBySequence = mutableMapOf<Long, Row>()
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE sessions (
@@ -52,13 +57,14 @@ internal class TransferHistoryStore(
                 put("error", file.errorMessage)
             })
         }
-        writableDatabase.insertOrThrow("sessions", null, ContentValues().apply {
+        val id = writableDatabase.insertOrThrow("sessions", null, ContentValues().apply {
             put("direction", session.direction.name)
             put("started_at", session.sessionStartedAtMillis)
             put("start_order", session.sessionSequence)
             put("finished_at", finishedAt)
             put("files", entries.toString())
         })
+        rowsBySequence[session.sessionSequence] = Row(id, finishedAt)
     }
 
     // Keep large batches out of CursorWindow. A scalar statement reads one session
@@ -95,7 +101,10 @@ internal class TransferHistoryStore(
                         } catch (_: IllegalArgumentException) {
                             continue
                         }
-                        if (files.isFinishedTransferSession()) addAll(files)
+                        if (files.isFinishedTransferSession()) {
+                            rowsBySequence[files.first().sessionSequence] = Row(cursor.getLong(0), cursor.getLong(3))
+                            addAll(files)
+                        }
                     }
                 }
             }
@@ -135,6 +144,15 @@ internal class TransferHistoryStore(
 
     fun deleteExpired(cutoff: Long) {
         writableDatabase.delete("sessions", "finished_at <= ?", arrayOf(cutoff.toString()))
+        rowsBySequence.values.removeAll { it.finishedAt <= cutoff }
+    }
+
+    fun deleteSession(sequence: Long) {
+        val row = rowsBySequence[sequence] ?: return
+        check(writableDatabase.delete("sessions", "id = ?", arrayOf(row.id.toString())) == 1) {
+            "Could not remove the transfer session"
+        }
+        rowsBySequence.remove(sequence)
     }
 
     fun clear() {
@@ -142,5 +160,6 @@ internal class TransferHistoryStore(
         check(!appContext.getDatabasePath(databaseName).exists() || appContext.deleteDatabase(databaseName)) {
             "Could not delete the transfer history database"
         }
+        rowsBySequence.clear()
     }
 }

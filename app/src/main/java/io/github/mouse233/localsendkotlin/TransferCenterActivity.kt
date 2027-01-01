@@ -49,6 +49,7 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
         onSendAgainFile = ::sendTransferredFileAgain,
         onShowInFolderSession = ::showSessionInFolder,
         onSendAgainSession = ::sendSessionFilesAgain,
+        onRemoveSession = ::confirmRemoveSession,
         onRetrySession = ::retryFailedSession,
         canRetrySession = { session -> transferService?.canRetryOutgoingSession(session.sessionId) == true }
     )
@@ -162,6 +163,10 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
 
     override fun onTransferHistoryChanged() = refresh()
 
+    override fun onSessionRemovalFailed() {
+        if (!isFinishing && !isDestroyed) Toast.makeText(this, R.string.remove_session_failed, Toast.LENGTH_SHORT).show()
+    }
+
     override fun onTransferHistoryClearFailed() {
         if (!isFinishing && !isDestroyed) Toast.makeText(this, R.string.transfer_clear_history_failed, Toast.LENGTH_SHORT).show()
     }
@@ -231,6 +236,19 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
         empty.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
         list.visibility = if (files.isEmpty()) View.GONE else View.VISIBLE
         if (atTop && files.isNotEmpty()) list.scrollToPosition(0)
+    }
+
+    private fun confirmRemoveSession(session: TransferSession) {
+        val service = transferService ?: return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.remove_session_title)
+            .setMessage(R.string.remove_session_message)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.remove_session) { _, _ ->
+                if (service === transferService) service.removeFinishedTransferSession(session.files.first())
+            }
+            .show()
+            .also { ThemeColors.apply(it) }
     }
 
     private fun confirmClearHistory() {
