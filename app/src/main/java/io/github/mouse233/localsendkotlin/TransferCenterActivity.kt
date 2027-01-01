@@ -58,6 +58,7 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             transferService = (binder as TransferService.LocalBinder).service()
+            transferService?.refreshTransferHistory()
             transferService?.addListener(this@TransferCenterActivity)
         }
 
@@ -159,7 +160,11 @@ class TransferCenterActivity : LocalizedActivity(), TransferService.Listener {
 
     override fun onActiveTransfersRestored(files: List<ActiveTransferFile>) = refresh()
 
-    override fun onTransferHistoryCleared() = refresh()
+    override fun onTransferHistoryChanged() = refresh()
+
+    override fun onTransferHistoryClearFailed() {
+        if (!isFinishing && !isDestroyed) Toast.makeText(this, R.string.transfer_clear_history_failed, Toast.LENGTH_SHORT).show()
+    }
 
     override fun onFileReceiveProgress(file: ActiveTransferFile) = refresh()
 

@@ -91,4 +91,13 @@
     <string name="send_again_partial">Added %1$d files; %2$d unavailable</string>
     <string name="send_again_unavailable">No files from this transfer are available</string>
     <string name="notification_uploading_multiple">Sending files (%1$d recipients)</string>
+    <string name="transfer_history_retention">Keep transfer records</string>
+    <string name="transfer_history_default_summary">This run only (default)</string>
+    <string name="transfer_history_service_only">This run only (default)</string>
+    <string name="transfer_history_one_hour">1 hour</string>
+    <string name="transfer_history_one_day">1 day</string>
+    <string name="transfer_history_one_week">7 days</string>
+    <string name="transfer_history_thirty_days">30 days</string>
+    <string name="transfer_history_forever">Forever</string>
+    <string name="transfer_clear_history_failed">Could not clear transfer records</string>
 </resources>

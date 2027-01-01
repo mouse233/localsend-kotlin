@@ -16,6 +16,7 @@ import java.util.Locale
 
 class ReceiveHistoryAdapter(
     private val onOpen: (ReceiveHistoryEntry) -> Unit,
+    private val onShare: (ReceiveHistoryEntry) -> Unit,
     private val onDetails: (ReceiveHistoryEntry) -> Unit,
     private val onDelete: (ReceiveHistoryEntry) -> Unit
 ) : RecyclerView.Adapter<ReceiveHistoryAdapter.ViewHolder>() {
@@ -40,7 +41,7 @@ class ReceiveHistoryAdapter(
         return ViewHolder(itemView)
     }
 
-    override fun onBindViewHolder(holder: ViewHolder, position: Int) = holder.bind(entries[position], onOpen, onDetails, onDelete)
+    override fun onBindViewHolder(holder: ViewHolder, position: Int) = holder.bind(entries[position], onOpen, onShare, onDetails, onDelete)
     override fun getItemCount() = entries.size
 
     class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -52,6 +53,7 @@ class ReceiveHistoryAdapter(
         fun bind(
             entry: ReceiveHistoryEntry,
             onOpen: (ReceiveHistoryEntry) -> Unit,
+            onShare: (ReceiveHistoryEntry) -> Unit,
             onDetails: (ReceiveHistoryEntry) -> Unit,
             onDelete: (ReceiveHistoryEntry) -> Unit
         ) {
@@ -75,11 +77,13 @@ class ReceiveHistoryAdapter(
             more.setOnClickListener { anchor ->
                 PopupMenu(anchor.context, anchor).apply {
                     menu.add(0, MENU_OPEN, 0, if (entry.isMessage) R.string.view_message else R.string.open_file)
-                    menu.add(0, MENU_DETAILS, 1, R.string.file_details)
-                    menu.add(0, MENU_DELETE, 2, R.string.delete_history_item)
+                    if (!entry.isMessage) menu.add(0, MENU_SHARE, 1, R.string.share_file)
+                    menu.add(0, MENU_DETAILS, 2, R.string.file_details)
+                    menu.add(0, MENU_DELETE, 3, R.string.delete_history_item)
                     setOnMenuItemClickListener { item: MenuItem ->
                         when (item.itemId) {
                             MENU_OPEN -> onOpen(entry)
+                            MENU_SHARE -> onShare(entry)
                             MENU_DETAILS -> onDetails(entry)
                             MENU_DELETE -> onDelete(entry)
                         }
@@ -95,6 +99,7 @@ class ReceiveHistoryAdapter(
         const val MENU_OPEN = 1
         const val MENU_DETAILS = 2
         const val MENU_DELETE = 3
+        const val MENU_SHARE = 4
         fun formatBytes(bytes: Long): String = when {
             bytes < 1024L -> "$bytes B"
             bytes < 1024L * 1024L -> "%.1f KB".format(Locale.US, bytes / 1024.0)

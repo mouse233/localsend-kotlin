@@ -9,10 +9,12 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="database" path="transfer-history.db" />
         <exclude domain="file" path="localsend-identity.p12" />
         <exclude domain="sharedpref" path="localsend_identity.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="database" path="transfer-history.db" />
         <exclude domain="file" path="localsend-identity.p12" />
         <exclude domain="sharedpref" path="localsend_identity.xml" />
     </device-transfer>
