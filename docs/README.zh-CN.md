@@ -83,6 +83,8 @@
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
+调试版在桌面上显示为 `lkdebug`，应用 ID 带 `.debug` 后缀，可与正式版同时安装，设置和数据互不影响。
+
 也可以直接使用 Android Studio 打开项目并运行 `app` 配置。
 
 ## 使用方法
