@@ -88,12 +88,25 @@ internal class DiscoveryManager(
     @Volatile private var incomingTransfers: IncomingTransferManager? = null
     /** Resources of the current run. Replaced on every [start], closed by [stop]. */
     @Volatile private var runScope: ResourceScope? = null
+    /**
+     * Interfaces that [start] resolved for this run, which its servers and sockets are bound
+     * to. Null for a manager that was never started, such as while the server is disabled.
+     */
+    @Volatile var selection: List<LocalNetworkInterface>? = null
+        private set
     /** Serializes [start] and [stop] with each other and with a run ending on its own. */
     private val lifecycleLock = Any()
 
+    /**
+     * Binds a run to the interfaces that exist now. Call off the main thread: enumerating them
+     * does I/O.
+     */
     fun start() {
+        // Resolved before the lock is taken so that stop() never waits for the enumeration.
+        val interfaces = selectedInterfaces()
         synchronized(lifecycleLock) {
             if (!running.compareAndSet(false, true)) return
+            selection = interfaces
             val scope = ResourceScope { exception -> Log.w(TAG, "Unable to release a discovery resource", exception) }
             runScope = scope
             val worker = Executors.newFixedThreadPool(2)
@@ -114,6 +127,14 @@ internal class DiscoveryManager(
         devices.clear()
         announce()
     }
+
+    /**
+     * Whether the interfaces to listen on changed since [start] resolved them, for example
+     * after the device joined or left a network. False for a manager that was never started.
+     * Call off the main thread: enumerating the interfaces does I/O.
+     */
+    fun isSelectionOutdated(): Boolean =
+        selection?.let { !running.get() || !NetworkInterfaceCatalog.sameBinding(it, selectedInterfaces()) } ?: false
 
     /**
      * Stops discovery. When this returns, the run's servers, sockets, threads, multicast lock
@@ -143,7 +164,7 @@ internal class DiscoveryManager(
         try {
             scope.open(::acquireMulticastLock) { lock -> if (lock.isHeld) lock.release() }
             if (!scope.isOpen) return
-            val selectedInterfaces = selectedInterfaces()
+            val selectedInterfaces = selection ?: return
             if (selectedInterfaces.isEmpty()) {
                 throw IOException(text(R.string.discovery_no_interface))
             }
@@ -270,6 +291,9 @@ internal class DiscoveryManager(
             scope.close()
         }
     }
+
+    fun reserveForRebind(onBusy: () -> Unit): Boolean =
+        incomingTransfers?.reserveForRebind(onBusy) ?: true
 
     fun cancelIncomingTransfer(): Boolean = incomingTransfers?.cancelCurrent() == true
 
@@ -554,18 +578,21 @@ internal class DiscoveryManager(
             settings.networkInterfaceSelection(),
             NetworkInterfaceCatalog.defaultSelection(appContext, available)
         )
-        return available.filter { it.name in selected }
+        val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return emptyList()
+        // A replacement Wi-Fi network can reuse both the interface name and IP.
+        // Remember the very Network we will bind the multicast socket to.
+        val networks = connectivity.allNetworks
+        return available.filter { it.name in selected }.map { info ->
+            val network = networks.firstOrNull { connectivity.getLinkProperties(it)?.interfaceName == info.name }
+            info.copy(network = network)
+        }
     }
 
     private fun createTransport(interfaceInfo: LocalNetworkInterface): InterfaceTransport? {
         val networkInterface = NetworkInterface.getByName(interfaceInfo.name) ?: return null
-        val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
-            as? ConnectivityManager ?: throw IOException(text(R.string.discovery_connectivity_unavailable))
-        val network = connectivityManager.allNetworks.firstOrNull { candidate ->
-            connectivityManager.getLinkProperties(candidate)?.interfaceName == interfaceInfo.name
-        }
         if (!networkInterface.isUp || !networkInterface.supportsMulticast()) return null
-        return InterfaceTransport(interfaceInfo, network, networkInterface)
+        return InterfaceTransport(interfaceInfo, interfaceInfo.network, networkInterface)
     }
 
     /** Binds the process to the only selected network on Android 5.0; returns true if it did. */

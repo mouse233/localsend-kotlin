@@ -80,6 +80,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
     private lateinit var pendingSendSummary: TextView
     private lateinit var localEndpointDeviceName: TextView
     private lateinit var localEndpointBindLabel: TextView
+    private var endpointRequest = 0
     private lateinit var localEndpointAddresses: TextView
     private lateinit var contentActionMenu: android.view.ViewGroup
     private lateinit var contentActionFab: android.widget.ImageButton
@@ -111,6 +112,8 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             transferService = (binder as TransferService.LocalBinder).service()
             transferService?.addListener(this@MainActivity)
+            // Binding can finish after onResume, particularly after a background network change.
+            transferService?.recheckNetwork()
         }
         override fun onServiceDisconnected(name: ComponentName?) {
             transferService = null
@@ -211,6 +214,8 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
             return
         }
         updateLocalEndpoint()
+        // The network may have changed without the system reporting it.
+        transferService?.recheckNetwork()
         syncPendingSendFromRepository()
         refreshMultiSendState()
     }
@@ -1059,6 +1064,7 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         deviceSendStatuses = statuses
         deviceAdapter.submitDeviceStatuses(statuses)
     }
+    override fun onLocalEndpointChanged() = updateLocalEndpoint()
 
     private fun sendToDevice(device: RemoteDevice) {
         if (selectedFiles.isEmpty()) { Toast.makeText(this, R.string.select_file_first, Toast.LENGTH_SHORT).show(); return }
@@ -1370,20 +1376,31 @@ class MainActivity : LocalizedActivity(), TransferService.Listener {
         val settings = AppSettings(this)
         localEndpointDeviceName.text = settings.deviceName()
         localEndpointBindLabel.text = getString(R.string.local_endpoint_bind_label)
-        localEndpointAddresses.text = if (!settings.serverEnabled()) {
-            getString(R.string.local_endpoint_server_disabled_value)
-        } else {
-            val allAddresses = LocalNetworkAddress.endpoints(this)
-            val addresses = LocalNetworkAddress.visibleEndpoints(allAddresses, settings.hideIpv6BindAddresses())
-            when {
-                addresses.isNotEmpty() -> addresses.joinToString("\n") { endpoint ->
-                    val address = endpoint.address.substringBefore('%')
-                    val host = if (address.contains(':')) "[$address]" else address
-                    "$host:${settings.port()}"
-                }
-                allAddresses.isEmpty() -> getString(R.string.local_endpoint_waiting_for_network_value, settings.port())
-                else -> getString(R.string.local_endpoint_ipv6_hidden_value)
+        val request = ++endpointRequest
+        if (!settings.serverEnabled()) {
+            localEndpointAddresses.setText(R.string.local_endpoint_server_disabled_value)
+            return
+        }
+        if (isDestroyed) return
+        contentExecutor.execute {
+            val addresses = localEndpointText(settings)
+            mainHandler.post {
+                if (request == endpointRequest && !isDestroyed) localEndpointAddresses.text = addresses
             }
+        }
+    }
+
+    private fun localEndpointText(settings: AppSettings): String {
+        val allAddresses = LocalNetworkAddress.endpoints(this)
+        val addresses = LocalNetworkAddress.visibleEndpoints(allAddresses, settings.hideIpv6BindAddresses())
+        return when {
+            addresses.isNotEmpty() -> addresses.joinToString("\n") { endpoint ->
+                val address = endpoint.address.substringBefore('%')
+                val host = if (address.contains(':')) "[$address]" else address
+                "$host:${settings.port()}"
+            }
+            allAddresses.isEmpty() -> getString(R.string.local_endpoint_waiting_for_network_value, settings.port())
+            else -> getString(R.string.local_endpoint_ipv6_hidden_value)
         }
     }
 
