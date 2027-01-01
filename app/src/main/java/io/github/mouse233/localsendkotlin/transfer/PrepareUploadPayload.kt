@@ -1,12 +1,10 @@
 package io.github.mouse233.localsendkotlin.transfer
 
 import io.github.mouse233.localsendkotlin.model.DeviceInfoPayload
+import kotlinx.serialization.Serializable
 
-/**
- * prepare-upload JSON received from a sender. Like [DeviceInfoPayload], every field is
- * nullable because Gson can leave any of them null; [toRequest] validates the request
- * on the server thread before it reaches the transfer manager or the UI.
- */
+/** Validate incomplete network input before it reaches the transfer manager or UI. */
+@Serializable
 data class PrepareUploadPayload(
     val info: DeviceInfoPayload?,
     val files: Map<String, IncomingFilePayload?>?
@@ -23,6 +21,7 @@ data class PrepareUploadPayload(
     }
 }
 
+@Serializable
 data class IncomingFilePayload(
     val id: String?,
     val fileName: String?,

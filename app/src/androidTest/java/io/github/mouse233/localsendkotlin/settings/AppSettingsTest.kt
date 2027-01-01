@@ -2,7 +2,9 @@ package io.github.mouse233.localsendkotlin.settings
 
 import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.mouse233.localsendkotlin.model.FavoriteDevice
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
+import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,6 +74,29 @@ class AppSettingsTest {
         val settings = AppSettings(InstrumentationRegistry.getInstrumentation().targetContext)
         settings.setAutoSaveFavoriteReceivedFiles(true)
         assertTrue(settings.autoSaveFavoriteReceivedFiles())
+    }
+
+    @Test
+    fun legacyFavoritesKeepTheirIdentityAndCustomAliasAfterEditing() {
+        val legacy = """
+            [
+              {"fingerprint":"ABC123","alias":"旧设备","address":"192.168.1.10","port":53317,"protocol":"https","customAlias":true},
+              {"fingerprint":"DEF456","alias":"Peer","address":"192.168.1.20","port":53318,"protocol":"http"}
+            ]
+        """.trimIndent()
+        preferences.edit().putString("favorite_devices", legacy).commit()
+        val settings = AppSettings(InstrumentationRegistry.getInstrumentation().targetContext)
+        val saved = settings.favoriteDevices()
+        assertEquals(FavoriteDevice("ABC123", "旧设备", "192.168.1.10", 53317, "https", true), saved.first())
+        assertEquals(FavoriteDevice("DEF456", "Peer", "192.168.1.20", 53318, "http"), saved.last())
+        assertEquals(listOf("ABC123"), settings.httpsFavoriteFingerprints())
+
+        assertTrue(settings.updateFavorite(saved.first(), "新名称", "192.168.1.10", 53317))
+        val rewritten = JSONArray(preferences.getString("favorite_devices", null))
+        assertEquals(2, rewritten.length())
+        assertEquals("新名称", rewritten.getJSONObject(0).getString("alias"))
+        assertEquals("ABC123", rewritten.getJSONObject(0).getString("fingerprint"))
+        assertFalse(rewritten.getJSONObject(1).getBoolean("customAlias"))
     }
 
     @Test

@@ -34,7 +34,7 @@ An unofficial, lightweight native Android LocalSend client written in Kotlin. Th
 - **Build** uses Gradle 9.9.3 with the Kotlin DSL and Android Gradle Plugin 9.5.3 with built-in Kotlin 2.2.10.
 - **UI** uses Android Activities and Views with XML layouts, AndroidX Core KTX 1.17.0, and RecyclerView 1.4.0. Markwon 4.6.2 renders the in-app Markdown changelog.
 - **Networking** uses OkHttp 5.5.1 for HTTP/HTTPS requests and streaming uploads, and NanoHTTPD 2.3.1 for the embedded server.
-- **Protocol and TLS** use Gson 2.14.0 for JSON and Bouncy Castle 1.70 for device certificates.
+- **Protocol and TLS** use kotlinx.serialization for JSON and Bouncy Castle 1.70 for device certificates.
 - **Storage** uses Android's Storage Access Framework for selecting files and directories, and MediaStore for saving to public Downloads on Android 10 and later.
 - **Tests** use JUnit 4 for local unit tests and AndroidX Test with Espresso for instrumentation tests.
 

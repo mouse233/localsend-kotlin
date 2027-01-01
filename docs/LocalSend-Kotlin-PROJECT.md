@@ -129,7 +129,7 @@ HTTP Server:
 
 JSON:
 
--   Gson
+-   kotlinx.serialization
 
 ## Concurrency
 

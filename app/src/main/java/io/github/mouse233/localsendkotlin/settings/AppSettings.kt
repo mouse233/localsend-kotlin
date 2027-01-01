@@ -5,11 +5,11 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.edit
-import com.google.gson.Gson
 import io.github.mouse233.localsendkotlin.model.FavoriteDevice
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
 import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
 import io.github.mouse233.localsendkotlin.security.TlsIdentity
 import java.util.UUID
 
@@ -20,7 +20,6 @@ class AppSettings(context: Context) {
         TlsIdentity.IDENTITY_PREFERENCES_NAME,
         Context.MODE_PRIVATE
     )
-    private val gson = Gson()
 
     fun deviceName(): String = preferences.getString(DEVICE_NAME_KEY, null)?.trim().orEmpty()
         .ifBlank { defaultDeviceName() }
@@ -116,7 +115,7 @@ class AppSettings(context: Context) {
     fun favoriteDevices(): List<FavoriteDevice> {
         val raw = preferences.getString(FAVORITES_KEY, null) ?: return emptyList()
         return runCatching {
-            gson.fromJson(raw, Array<FavoriteDevice>::class.java)?.toList().orEmpty()
+            localSendJson.decodeFromString<List<FavoriteDevice>>(raw)
         }.getOrDefault(emptyList())
     }
 
@@ -198,7 +197,7 @@ class AppSettings(context: Context) {
     }
 
     private fun saveFavoriteDevices(favorites: List<FavoriteDevice>) {
-        preferences.edit().putString(FAVORITES_KEY, gson.toJson(favorites)).apply()
+        preferences.edit().putString(FAVORITES_KEY, localSendJson.encodeToString(favorites)).apply()
     }
 
     /** A non-blank PIN enables the LocalSend prepare-upload PIN gate. */

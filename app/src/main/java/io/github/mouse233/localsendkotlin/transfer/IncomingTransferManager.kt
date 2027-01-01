@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.Serializable
 
 /** Where one incoming file is written. Lets the session logic run in JVM tests without Android storage. */
 internal interface IncomingFileSink {
@@ -356,6 +357,7 @@ class IncomingTransferManager internal constructor(
         }
     }
     data class IncomingFile(val id: String, val fileName: String, val size: Long, val fileType: String, val sha256: String?, val preview: String? = null)
+    @Serializable
     data class PrepareUploadResponse(val sessionId: String, val files: Map<String, String>)
     enum class WriteResult { COMPLETED, CANCELLED, REJECTED }
     private class PendingDecision {

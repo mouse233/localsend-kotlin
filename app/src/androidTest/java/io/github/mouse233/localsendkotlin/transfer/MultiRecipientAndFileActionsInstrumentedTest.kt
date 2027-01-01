@@ -25,8 +25,6 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withParent
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.gson.Gson
-import com.google.gson.JsonObject
 import fi.iki.elonen.NanoHTTPD
 import io.github.mouse233.localsendkotlin.BuildConfig
 import io.github.mouse233.localsendkotlin.MainActivity
@@ -48,6 +46,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.hamcrest.CoreMatchers.allOf
 import org.hamcrest.CoreMatchers.not
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -601,16 +600,15 @@ class MultiRecipientAndFileActionsInstrumentedTest {
                 if (rejectPrepare) {
                     newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "Rejected")
                 } else {
-                    val gson = Gson()
-                    val filesObj = gson.fromJson(body.getValue("postData"), JsonObject::class.java)
-                        .getAsJsonObject("files")
-                    val fileIds = filesObj.keySet()
+                    val filesObj = JSONObject(body.getValue("postData"))
+                        .getJSONObject("files")
+                    val fileIds = filesObj.keys().asSequence().toList()
                     fileIds.forEach { fileId ->
-                        val sha = filesObj.getAsJsonObject(fileId).get("sha256")?.takeUnless { it.isJsonNull }?.asString
+                        val sha = filesObj.getJSONObject(fileId).optString("sha256", null)
                         capturedChecksums += sha
                     }
                     val prepared = mapOf("sessionId" to sessionId, "files" to fileIds.associateWith { "token" })
-                    newFixedLengthResponse(Response.Status.OK, "application/json", gson.toJson(prepared))
+                    newFixedLengthResponse(Response.Status.OK, "application/json", JSONObject(prepared).toString())
                 }
             }
             LocalSendProtocol.UPLOAD_PATH -> {

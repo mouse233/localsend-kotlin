@@ -1,7 +1,6 @@
 package io.github.mouse233.localsendkotlin.discovery
 
 import android.content.Context
-import androidx.annotation.StringRes
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -10,31 +9,25 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import com.google.gson.Gson
-import okhttp3.MediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
-import javax.net.ssl.HostnameVerifier
+import androidx.annotation.StringRes
+import io.github.mouse233.localsendkotlin.R
 import io.github.mouse233.localsendkotlin.model.DeviceInfo
 import io.github.mouse233.localsendkotlin.model.DeviceInfoPayload
 import io.github.mouse233.localsendkotlin.model.FavoriteDevice
 import io.github.mouse233.localsendkotlin.model.RegisterResponse
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
-import io.github.mouse233.localsendkotlin.server.LocalSendServer
+import io.github.mouse233.localsendkotlin.protocol.localSendJson
 import io.github.mouse233.localsendkotlin.security.TlsIdentity
-import io.github.mouse233.localsendkotlin.R
+import io.github.mouse233.localsendkotlin.server.LocalSendServer
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
 import io.github.mouse233.localsendkotlin.transfer.IncomingTransferManager
 import io.github.mouse233.localsendkotlin.transfer.UploadClient
 import java.io.IOException
 import java.net.DatagramPacket
-import java.net.InetAddress
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
@@ -42,6 +35,13 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.HostnameVerifier
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Foreground implementation of LocalSend v2 UDP multicast discovery. */
 internal class DiscoveryManager(
@@ -52,7 +52,6 @@ internal class DiscoveryManager(
 
     private val appContext = context.applicationContext
     private fun text(@StringRes resource: Int, vararg arguments: Any): String = AppLocale.text(appContext, resource, *arguments)
-    private val gson = Gson()
     private val identity = LocalIdentity(appContext)
     private val settings = AppSettings(appContext)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -195,7 +194,6 @@ internal class DiscoveryManager(
                 var localServer: LocalSendServer? = null
                 try {
                     val server = LocalSendServer(
-                        gson,
                         tlsIdentity,
                         identity::deviceInfo,
                         { device, remoteAddress ->
@@ -294,7 +292,7 @@ internal class DiscoveryManager(
             try {
                 multicastSocket.receive(packet)
                 val message = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                val device = gson.fromJson(message, DeviceInfoPayload::class.java)?.toDeviceInfo() ?: continue
+                val device = localSendJson.decodeFromString<DeviceInfoPayload?>(message)?.toDeviceInfo() ?: continue
                 processAnnouncement(device, packet.address.hostAddress ?: continue)
             } catch (exception: IOException) {
                 if (scope.isOpen) reportError(text(R.string.discovery_connection_lost))
@@ -321,7 +319,7 @@ internal class DiscoveryManager(
     }
 
     private fun postRegistration(address: String, port: Int, protocol: String, expectedFingerprint: String? = null): RegistrationResult? {
-        val requestBody = gson.toJson(identity.deviceInfo()).toRequestBody(JSON_MEDIA_TYPE)
+        val requestBody = localSendJson.encodeToString(identity.deviceInfo()).toRequestBody(JSON_MEDIA_TYPE)
         val request = Request.Builder()
             .url("$protocol://$address:$port${LocalSendProtocol.REGISTER_PATH}")
             .post(requestBody)
@@ -335,7 +333,7 @@ internal class DiscoveryManager(
                 } else null
                 if (expectedFingerprint != null && !expectedFingerprint.equals(peerFingerprint, ignoreCase = true)) return null
                 peerFingerprint?.let(devices::markVerifiedHttps)
-                RegistrationResult(gson.fromJson(response.body?.charStream(), RegisterResponse::class.java), peerFingerprint)
+                RegistrationResult(localSendJson.decodeFromString<RegisterResponse>(response.body.string()), peerFingerprint)
             }
         } catch (exception: Exception) {
             null
@@ -464,7 +462,7 @@ internal class DiscoveryManager(
 
     private fun sendAnnouncement(announce: Boolean) {
         if (multicastSockets.isEmpty()) return
-        val message = gson.toJson(identity.deviceInfo().copy(announce = announce))
+        val message = localSendJson.encodeToString(identity.deviceInfo().copy(announce = announce))
         val data = message.toByteArray(Charsets.UTF_8)
         multicastSockets.forEach { multicastSocket ->
             try {
