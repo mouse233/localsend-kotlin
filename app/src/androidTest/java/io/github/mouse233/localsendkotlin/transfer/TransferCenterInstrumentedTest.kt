@@ -8,6 +8,8 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.database.DatabaseUtils
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -44,9 +46,12 @@ import fi.iki.elonen.NanoHTTPD
 import io.github.mouse233.localsendkotlin.BuildConfig
 import io.github.mouse233.localsendkotlin.MainActivity
 import io.github.mouse233.localsendkotlin.R
+import io.github.mouse233.localsendkotlin.ReceiveHistoryActivity
 import io.github.mouse233.localsendkotlin.SettingsActivity
 import io.github.mouse233.localsendkotlin.TransferCenterActivity
+import io.github.mouse233.localsendkotlin.history.ReceiveHistoryStore
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile
+import io.github.mouse233.localsendkotlin.model.ReceivedFile
 import io.github.mouse233.localsendkotlin.model.ActiveTransferFile.Status
 import io.github.mouse233.localsendkotlin.model.DeviceInfo
 import io.github.mouse233.localsendkotlin.model.RemoteDevice
@@ -54,6 +59,7 @@ import io.github.mouse233.localsendkotlin.model.TransferSortOrder
 import io.github.mouse233.localsendkotlin.protocol.LocalSendProtocol
 import io.github.mouse233.localsendkotlin.settings.AppLocale
 import io.github.mouse233.localsendkotlin.settings.AppSettings
+import io.github.mouse233.localsendkotlin.settings.TransferHistoryRetention
 import io.github.mouse233.localsendkotlin.ui.ActiveTransferAdapter
 import java.io.File
 import java.util.Date
@@ -78,11 +84,14 @@ class TransferCenterInstrumentedTest {
     private val settings get() = AppSettings(context)
     private lateinit var originalLanguage: String
     private lateinit var originalOrder: TransferSortOrder
+    private lateinit var originalRetention: TransferHistoryRetention
 
     @Before
     fun rememberPreferences() {
         originalLanguage = settings.language()
         originalOrder = settings.transferSortOrder()
+        originalRetention = settings.transferHistoryRetention()
+        settings.setTransferHistoryRetention(TransferHistoryRetention.SERVICE_ONLY)
         settings.setLanguage(AppLocale.ENGLISH)
         settings.setTransferSortOrder(TransferSortOrder.NEWEST_FIRST)
     }
@@ -91,6 +100,7 @@ class TransferCenterInstrumentedTest {
     fun restorePreferences() {
         settings.setLanguage(originalLanguage)
         settings.setTransferSortOrder(originalOrder)
+        settings.setTransferHistoryRetention(originalRetention)
     }
 
     @Test
@@ -159,6 +169,312 @@ class TransferCenterInstrumentedTest {
             peer.stop()
             outgoingFile.delete()
         }
+    }
+
+    @Test
+    fun serviceRestartRestoresFinishedSessionsAndClearingKeepsLaterCompletions() {
+        settings.setTransferHistoryRetention(TransferHistoryRetention.ONE_WEEK)
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        withService { service ->
+            instrumentation.runOnMainSync {
+                service.onIncomingSessionPrepared("finished-before-restart", receiveRequest("persisted.txt"))
+                service.onFileReceiveCancelled("finished-before-restart", "persisted.txt", "persisted.txt", sessionComplete = true)
+                service.onIncomingSessionPrepared("active-before-restart", receiveRequest("unfinished.txt"))
+            }
+        }
+
+        withService(clearHistory = false) { service ->
+            assertEquals(Status.CANCELLED, awaitHistoryFile(service, "persisted.txt").status)
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "unfinished.txt" })
+            instrumentation.runOnMainSync {
+                service.clearFinishedTransferSessions()
+                service.onIncomingSessionPrepared("finished-after-clear", receiveRequest("new.txt"))
+                service.onFileReceiveFailed("finished-after-clear", "new.txt", "new.txt", sessionComplete = true)
+            }
+        }
+
+        withService(clearHistory = false) { service ->
+            assertEquals(Status.FAILED, awaitHistoryFile(service, "new.txt").status)
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "persisted.txt" })
+            instrumentation.runOnMainSync { service.clearFinishedTransferSessions() }
+        }
+    }
+
+    @Test
+    fun persistenceRequiresOptInAndTurningItOffRemovesSavedHistory() {
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        withService { service ->
+            finishCancelledTransfer(service, "memory-only.txt")
+            assertEquals(Status.CANCELLED, service.transferFilesSnapshot().single().status)
+        }
+
+        settings.setTransferHistoryRetention(TransferHistoryRetention.ONE_HOUR)
+        withService(clearHistory = false) { service ->
+            finishCancelledTransfer(service, "saved.txt")
+        }
+
+        withService(clearHistory = false) { service ->
+            assertEquals(Status.CANCELLED, awaitHistoryFile(service, "saved.txt").status)
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "memory-only.txt" })
+            finishCancelledTransfer(service, "current.txt")
+            instrumentation.runOnMainSync {
+                settings.setTransferHistoryRetention(TransferHistoryRetention.SERVICE_ONLY)
+                service.refreshTransferHistory()
+            }
+            assertEquals(listOf("current.txt"), service.transferFilesSnapshot().map { it.fileName })
+            val database = context.getDatabasePath("transfer-history.db")
+            val deadline = SystemClock.elapsedRealtime() + 5_000L
+            while (database.exists() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
+            assertFalse("Transfer history database still exists after disabling persistence", database.exists())
+        }
+    }
+
+    @Test
+    fun disablingHistoryInSettingsWhileStoppedClearsRecordsBeforeReenabling() {
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        settings.setTransferHistoryRetention(TransferHistoryRetention.ONE_HOUR)
+        withService { service -> finishCancelledTransfer(service, "private.txt") }
+        instrumentation.waitForIdleSync()
+        assertFalse(TransferServiceState.isRunning())
+
+        ActivityScenario.launch(SettingsActivity::class.java).use {
+            onView(withId(R.id.transfer_history_retention_row)).perform(scrollTo(), click())
+            onView(withText(R.string.transfer_history_service_only)).inRoot(isDialog()).perform(click())
+            onView(withId(R.id.transfer_history_retention_row)).perform(click())
+            onView(withText(R.string.transfer_history_one_hour)).inRoot(isDialog()).perform(click())
+        }
+        assertFalse(TransferServiceState.isRunning())
+        withService(clearHistory = false) { service ->
+            finishCancelledTransfer(service, "new.txt")
+        }
+        withService(clearHistory = false) { service ->
+            awaitHistoryFile(service, "new.txt")
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "private.txt" })
+        }
+    }
+
+    @Test
+    fun removingOnePersistedSessionKeepsTheOtherAfterRestart() {
+        settings.setTransferHistoryRetention(TransferHistoryRetention.FOREVER)
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        withService(clearHistory = false) { service ->
+            finishCancelledTransfer(service, "keep.txt")
+            finishCancelledTransfer(service, "remove.txt")
+            val selected = service.transferFilesSnapshot().single { it.fileName == "remove.txt" }
+            instrumentation.runOnMainSync { service.removeFinishedTransferSession(selected) }
+            awaitRemoved(service, "remove.txt")
+            assertTrue(service.transferFilesSnapshot().any { it.fileName == "keep.txt" })
+        }
+
+        withService(clearHistory = false) { service ->
+            awaitHistoryFile(service, "keep.txt")
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "remove.txt" })
+        }
+    }
+
+    @Test
+    fun reusedSessionIdCannotRemoveARestoredSessionOrSuppressTheNextArchive() {
+        settings.setTransferHistoryRetention(TransferHistoryRetention.FOREVER)
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        withService { service -> finishCancelledTransfer(service, "original.txt") }
+        withService(clearHistory = false) { service ->
+            val restored = awaitHistoryFile(service, "original.txt")
+            val id = restored.sessionId
+            instrumentation.runOnMainSync {
+                service.onIncomingSessionPrepared(id, receiveRequest("remove.txt"))
+                service.onFileReceiveCancelled(id, "remove.txt", "remove.txt", sessionComplete = true)
+                val selected = service.transferFilesSnapshot().single { it.fileName == "remove.txt" }
+                service.removeFinishedTransferSession(selected)
+            }
+            awaitRemoved(service, "remove.txt")
+            assertEquals(listOf(restored), service.transferFilesSnapshot())
+            instrumentation.runOnMainSync {
+                service.onIncomingSessionPrepared(id, receiveRequest("new.txt"))
+                service.onFileReceiveCancelled(id, "new.txt", "new.txt", sessionComplete = true)
+            }
+        }
+        withService(clearHistory = false) { service ->
+            awaitHistoryFile(service, "original.txt")
+            awaitHistoryFile(service, "new.txt")
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "remove.txt" })
+        }
+    }
+
+    @Test
+    fun failedDeleteKeepsTheSessionAvailableForRetry() {
+        settings.setTransferHistoryRetention(TransferHistoryRetention.FOREVER)
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        withService { service -> finishCancelledTransfer(service, "retry.txt") }
+        withService(clearHistory = false) { service ->
+            val selected = awaitHistoryFile(service, "retry.txt")
+            val database = context.getDatabasePath("transfer-history.db")
+            SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.execSQL("CREATE TRIGGER reject_removal BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'test'); END")
+                try {
+                    instrumentation.runOnMainSync { service.removeFinishedTransferSession(selected) }
+                    // The next archive is a FIFO barrier for the failed delete.
+                    finishCancelledTransfer(service, "barrier.txt")
+                    val deadline = SystemClock.elapsedRealtime() + 5_000L
+                    while (DatabaseUtils.queryNumEntries(db, "sessions") < 2 && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(25)
+                    assertEquals(2L, DatabaseUtils.queryNumEntries(db, "sessions"))
+                    instrumentation.waitForIdleSync()
+                    assertTrue(selected in service.transferFilesSnapshot())
+                } finally {
+                    db.execSQL("DROP TRIGGER reject_removal")
+                }
+            }
+            instrumentation.runOnMainSync { service.removeFinishedTransferSession(selected) }
+            awaitRemoved(service, "retry.txt")
+        }
+        withService(clearHistory = false) { service ->
+            awaitHistoryFile(service, "barrier.txt")
+            assertFalse(service.transferFilesSnapshot().any { it.fileName == "retry.txt" })
+        }
+    }
+
+    @Test
+    fun historyAndTransferCenterRemainIndependentAfterSingleAndBulkRemoval() {
+        val saveHistory = settings.saveReceiveHistory()
+        val files = List(2) { File.createTempFile("isolation-", ".txt", context.cacheDir).apply { writeText("test") } }
+        val names = files.map { it.name }
+        val entries = files.map { file ->
+            ReceivedFile(file.name, FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", file), "text/plain", file.length())
+        }
+        settings.setSaveReceiveHistory(true)
+        settings.setTransferHistoryRetention(TransferHistoryRetention.FOREVER)
+        context.stopService(Intent(context, TransferService::class.java))
+        instrumentation.waitForIdleSync()
+        try {
+            withService { service ->
+                service.onIncomingSessionPrepared("batch", receiveRequest(*names.toTypedArray()))
+                entries.forEachIndexed { index, entry ->
+                    service.onFileReceived("batch", entry.displayName, entry, index == entries.lastIndex, "Test peer")
+                }
+            }
+            ReceiveHistoryStore(context).use { store ->
+                fun received() = store.list().filter { it.displayName in names }.map { it.displayName }.toSet()
+                assertEquals(names.toSet(), received())
+                ActivityScenario.launch(ReceiveHistoryActivity::class.java).use {
+                    val deadline = SystemClock.elapsedRealtime() + 5_000L
+                    while (SystemClock.elapsedRealtime() < deadline) {
+                        var ready = false
+                        it.onActivity { activity ->
+                            ready = activity.findViewById<RecyclerView>(R.id.receive_history_list).adapter!!.itemCount > 0
+                        }
+                        if (ready) break
+                        SystemClock.sleep(25)
+                    }
+                    onView(allOf(withId(R.id.history_more_button), withParent(hasDescendant(withText(names.last()))))).perform(click())
+                    onView(withText(R.string.delete_history_item)).perform(click())
+                    val deletedBy = SystemClock.elapsedRealtime() + 5_000L
+                    while (names.last() in received() && SystemClock.elapsedRealtime() < deletedBy) SystemClock.sleep(25)
+                    assertEquals(setOf(names.first()), received())
+                }
+                withService(clearHistory = false) { service ->
+                    awaitHistoryFile(service, names.first())
+                    assertEquals(names.toSet(), service.transferFilesSnapshot().map { it.fileName }.toSet())
+                    ActivityScenario.launch(TransferCenterActivity::class.java).use {
+                        onView(withId(R.id.transfer_session_more)).perform(click())
+                        onView(withText(AppLocale.text(context, R.string.remove_session))).perform(click())
+                        onView(withId(android.R.id.button1)).perform(clickAfterLayout())
+                        awaitRemoved(service, names.first())
+                        assertTrue(service.transferFilesSnapshot().isEmpty())
+                    }
+                    assertEquals(setOf(names.first()), received())
+                    finishCancelledTransfer(service, "keep.txt")
+                }
+                withService(clearHistory = false) { service ->
+                    awaitHistoryFile(service, "keep.txt")
+                    assertEquals(listOf("keep.txt"), service.transferFilesSnapshot().map { it.fileName })
+                    instrumentation.runOnMainSync { service.clearFinishedTransferSessions() }
+                }
+                assertEquals(setOf(names.first()), received())
+                assertTrue(files.all { it.readText() == "test" })
+            }
+        } finally {
+            settings.setSaveReceiveHistory(saveHistory)
+            ReceiveHistoryStore(context).use { store ->
+                store.list().filter { it.displayName in names }.forEach { store.delete(it.id) }
+            }
+            files.forEach { it.delete() }
+        }
+    }
+
+    @Test
+    fun sessionRemovalDialogFitsInBothLanguagesAndCanBeCancelled() {
+        withService { service ->
+            finishCancelledTransfer(service, "confirm.txt")
+            for (language in listOf(AppLocale.ENGLISH, AppLocale.CHINESE)) {
+                settings.setLanguage(language)
+                ActivityScenario.launch(TransferCenterActivity::class.java).use {
+                    onView(withId(R.id.transfer_session_more)).perform(click())
+                    onView(withText(AppLocale.text(context, R.string.remove_session))).perform(click())
+                    assertFullText(AppLocale.text(context, R.string.remove_session_title))
+                    assertFullText(AppLocale.text(context, R.string.remove_session_message))
+                    assertFullText(AppLocale.text(context, R.string.remove_session))
+                    onView(withId(android.R.id.button2)).perform(clickAfterLayout())
+                    onView(withText("confirm.txt")).check(matches(isDisplayed()))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun staleRemovalCannotAffectAReplacementOrAnActiveSession() {
+        withService { service ->
+            finishCancelledTransfer(service, "old.txt")
+            val original = service.transferFilesSnapshot().single()
+            instrumentation.runOnMainSync {
+                service.onIncomingSessionPrepared(original.sessionId, receiveRequest("latest.txt"))
+                service.removeFinishedTransferSession(service.transferFilesSnapshot().single())
+                service.onFileReceiveCancelled(original.sessionId, "latest.txt", "latest.txt", sessionComplete = true)
+                service.removeFinishedTransferSession(original)
+            }
+            assertEquals("latest.txt", service.transferFilesSnapshot().single().fileName)
+        }
+    }
+
+    private fun awaitRemoved(service: TransferService, name: String) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (service.transferFilesSnapshot().none { it.fileName == name }) return
+            SystemClock.sleep(25)
+        }
+        error("Session containing $name was not removed")
+    }
+
+    @Test
+    fun defaultRetentionSummaryFitsInBothLanguages() {
+        for (language in listOf(AppLocale.ENGLISH, AppLocale.CHINESE)) {
+            settings.setLanguage(language)
+            ActivityScenario.launch(SettingsActivity::class.java).use {
+                onView(withId(R.id.transfer_history_retention_row)).perform(scrollTo())
+                assertFullText(AppLocale.text(context, R.string.transfer_history_retention))
+                assertFullText(AppLocale.text(context, R.string.transfer_history_default_summary))
+            }
+        }
+    }
+
+    private fun finishCancelledTransfer(service: TransferService, name: String) {
+        instrumentation.runOnMainSync {
+            service.onIncomingSessionPrepared(name, receiveRequest(name))
+            service.onFileReceiveCancelled(name, name, name, sessionComplete = true)
+        }
+    }
+
+    private fun awaitHistoryFile(service: TransferService, name: String): ActiveTransferFile {
+        val deadline = SystemClock.elapsedRealtime() + 5_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            service.transferFilesSnapshot().firstOrNull { it.fileName == name }?.let { return it }
+            SystemClock.sleep(25)
+        }
+        error("Transfer history did not restore $name")
     }
 
     @Test
@@ -231,7 +547,13 @@ class TransferCenterInstrumentedTest {
                         rejected.countDown()
                     }
                 }
+                dialogView(android.R.id.button2).check(matches(isDisplayed()))
                 clickDialogView(android.R.id.button2)
+                if (!rejected.await(1, TimeUnit.SECONDS)) {
+                    // Espresso's touch injection can be swallowed by a freshly shown dialog
+                    // window on some devices; invoke the button handler directly instead.
+                    dialogView(android.R.id.button2).perform(clickButtonDirectly())
+                }
                 assertTrue("Reject did not resolve the pending request", rejected.await(5, TimeUnit.SECONDS))
                 scenario.onActivity {
                     assertEquals(2, decisions.size)
@@ -243,6 +565,19 @@ class TransferCenterInstrumentedTest {
         }
     }
 
+    private fun clickButtonDirectly(): ViewAction = object : ViewAction {
+        override fun getConstraints(): Matcher<android.view.View> = isEnabled()
+
+        override fun getDescription(): String = "Click the button handler directly"
+
+        override fun perform(controller: UiController, view: android.view.View) {
+            if (!view.performClick()) {
+                error("Button did not handle the click: $view")
+            }
+            controller.loopMainThreadUntilIdle()
+        }
+    }
+
     private fun clickAfterLayout(): ViewAction = object : ViewAction {
         private val tap = click()
 
@@ -251,13 +586,24 @@ class TransferCenterInstrumentedTest {
         override fun getDescription(): String = "Click the dialog control after layout"
 
         override fun perform(controller: UiController, view: View) {
-            fun isReady() = view.hasWindowFocus() && !view.isLayoutRequested && tap.constraints.matches(view)
-            val deadline = SystemClock.elapsedRealtime() + 2_000L
+            // On some devices (e.g. Xiaomi Android 17) a dialog that just expanded its
+            // settings section needs layout to settle before the shown controls accept taps;
+            // scroll the target into view in case the expanded dialog outgrows the screen.
+            scrollTo().perform(controller, view)
+            fun isReady() = !view.isLayoutRequested && view.width > 0 && view.height > 0 && tap.constraints.matches(view)
+            val deadline = SystemClock.elapsedRealtime() + 10_000L
             while (!isReady() && SystemClock.elapsedRealtime() < deadline) {
                 controller.loopMainThreadForAtLeast(16)
             }
             assertTrue("Dialog control did not become ready: $view", isReady())
-            tap.perform(controller, view)
+            try {
+                tap.perform(controller, view)
+            } catch (_: Throwable) {
+                if (!view.performClick()) {
+                    error("Dialog control did not handle the click: $view")
+                }
+                controller.loopMainThreadUntilIdle()
+            }
         }
     }
 
@@ -328,6 +674,7 @@ class TransferCenterInstrumentedTest {
                     assertDateAboveSession(startedAt)
                     onView(withId(R.id.transfer_center_clear_history)).perform(click())
                     val message = AppLocale.text(context, R.string.transfer_clear_history_message)
+                    assertFullText(AppLocale.text(context, R.string.transfer_clear_history_title))
                     assertFullText(message)
                     assertFullText(AppLocale.text(context, R.string.transfer_clear_history))
                     onView(withId(android.R.id.button2)).perform(click())
@@ -353,7 +700,7 @@ class TransferCenterInstrumentedTest {
         }
     }
 
-    private fun withService(block: (TransferService) -> Unit) {
+    private fun withService(clearHistory: Boolean = true, block: (TransferService) -> Unit) {
         val connected = CountDownLatch(1)
         lateinit var service: TransferService
         val connection = object : ServiceConnection {
@@ -369,7 +716,7 @@ class TransferCenterInstrumentedTest {
             try {
                 assertTrue(connected.await(10, TimeUnit.SECONDS))
                 // Earlier tests can leave finished sessions in the running foreground service.
-                instrumentation.runOnMainSync { service.clearFinishedTransferSessions() }
+                if (clearHistory) instrumentation.runOnMainSync { service.clearFinishedTransferSessions() }
                 block(service)
             } finally {
                 context.unbindService(connection)

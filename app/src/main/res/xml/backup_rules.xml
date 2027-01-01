@@ -6,6 +6,7 @@
     data_extraction_rules.xml. Keep the two files in sync.
 -->
 <full-backup-content>
+    <exclude domain="database" path="transfer-history.db" />
     <exclude domain="file" path="localsend-identity.p12" />
     <exclude domain="sharedpref" path="localsend_identity.xml" />
 </full-backup-content>

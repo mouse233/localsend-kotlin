@@ -30,6 +30,15 @@ class TransferSessionTest {
     }
 
     @Test
+    fun identicalProtocolIdsKeepRestoredAndLiveSessionsSeparate() {
+        val restored = ActiveTransferFile("history:1", "a", "old", 1, 1, Status.COMPLETED, Long.MIN_VALUE, startedAtMillis)
+        val live = restored.copy(fileName = "new", sessionSequence = 1)
+        val sent = live.copy(direction = Direction.OUTGOING, sessionSequence = 2)
+        val sessions = groupTransferSessions(listOf(restored, live, sent), TransferSortOrder.NEWEST_FIRST)
+        assertEquals(listOf(sent, live, restored), sessions.map { it.files.single() })
+    }
+
+    @Test
     fun clearingOnlyRemovesWholeFinishedSessions() {
         fun file(session: String, id: String, status: Status) = ActiveTransferFile(session, id, id, 0, 1, status, 1, startedAtMillis)
         val mixed = mapOf(
@@ -50,6 +59,26 @@ class TransferSessionTest {
         assertEquals(mixed, sessions["mixed"])
         assertEquals(setOf("finalizing"), removeFinishedTransferSessions(sessions))
         assertTrue(removeFinishedTransferSessions(sessions).isEmpty())
+    }
+
+    @Test
+    fun removingOneSessionLeavesActiveAndOtherFinishedSessionsUntouched() {
+        fun file(session: String, id: String, status: Status) = ActiveTransferFile(session, id, id, 0, 1, status, 1, startedAtMillis)
+        val sessions = linkedMapOf(
+            "success" to mapOf("a" to file("success", "a", Status.COMPLETED)),
+            "failed" to mapOf("b" to file("failed", "b", Status.FAILED)),
+            "active" to mapOf("c" to file("active", "c", Status.TRANSFERRING)),
+            "finalizing" to mapOf("d" to file("finalizing", "d", Status.COMPLETED))
+        )
+
+        assertEquals(false, removeFinishedTransferSession(sessions, "success", 2L))
+        assertEquals(true, removeFinishedTransferSession(sessions, "success", 1L))
+        assertEquals(false, removeFinishedTransferSession(sessions, "active", 1L))
+        assertEquals(false, removeFinishedTransferSession(sessions, "finalizing", 1L, setOf("finalizing")))
+        assertEquals(false, removeFinishedTransferSession(sessions, "missing", 1L))
+        assertEquals(setOf("failed", "active", "finalizing"), sessions.keys)
+        assertEquals(true, removeFinishedTransferSession(sessions, "failed", 1L))
+        assertEquals(setOf("active", "finalizing"), sessions.keys)
     }
 
     @Test

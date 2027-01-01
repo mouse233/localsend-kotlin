@@ -40,6 +40,7 @@ class ActiveTransferAdapter(
     private val onSendAgainFile: (ActiveTransferFile) -> Unit = {},
     private val onShowInFolderSession: (TransferSession) -> Unit = {},
     private val onSendAgainSession: (TransferSession) -> Unit = {},
+    private val onRemoveSession: (TransferSession) -> Unit = {},
     private val onRetrySession: (TransferSession) -> Unit = {},
     private val canRetrySession: (TransferSession) -> Boolean = { false }
 ) : RecyclerView.Adapter<ActiveTransferAdapter.ViewHolder>() {
@@ -108,7 +109,7 @@ class ActiveTransferAdapter(
         val canClearHistory = sessions.any { it.files.isFinishedTransferSession() }
         val newRows = sessions.flatMap { session ->
             listOf(
-                Row.DateLabel(session.sessionId, session.direction, session.startedAtMillis),
+                Row.DateLabel(session.sequence, session.startedAtMillis),
                 Row.Header(session)
             ) + session.files.map { Row.File(it) }
         }
@@ -151,7 +152,8 @@ class ActiveTransferAdapter(
                 canRetrySession = canRetrySession,
                 onRetrySession = onRetrySession,
                 onShowInFolderSession = onShowInFolderSession,
-                onSendAgainSession = onSendAgainSession
+                onSendAgainSession = onSendAgainSession,
+                onRemoveSession = onRemoveSession
             )
             is Row.File -> (holder as FileViewHolder).bind(
                 file = row.file,
@@ -175,19 +177,18 @@ class ActiveTransferAdapter(
         abstract val key: String
 
         data class DateLabel(
-            val sessionId: String,
-            val direction: ActiveTransferFile.Direction,
+            val sequence: Long,
             val startedAtMillis: Long
         ) : Row() {
-            override val key = "date:$direction:$sessionId"
+            override val key = "date:$sequence"
         }
 
         data class Header(val session: TransferSession) : Row() {
-            override val key = "header:${session.direction}:${session.sessionId}"
+            override val key = "header:${session.sequence}"
         }
 
         data class File(val file: ActiveTransferFile) : Row() {
-            override val key = "file:${file.direction}:${file.sessionId}:${file.fileId}"
+            override val key = "file:${file.sessionSequence}:${file.fileId}"
         }
     }
 
@@ -220,7 +221,8 @@ class ActiveTransferAdapter(
             canRetrySession: (TransferSession) -> Boolean,
             onRetrySession: (TransferSession) -> Unit,
             onShowInFolderSession: (TransferSession) -> Unit,
-            onSendAgainSession: (TransferSession) -> Unit
+            onSendAgainSession: (TransferSession) -> Unit,
+            onRemoveSession: (TransferSession) -> Unit
         ) {
             val context = itemView.context
             val isPreparing = session.direction == ActiveTransferFile.Direction.OUTGOING && checksumProgress != null
@@ -271,18 +273,21 @@ class ActiveTransferAdapter(
                         it.uri != null &&
                         TransferFileActions.canShowInFolder(context, it.uri)
                 }
-            more.visibility = if (canRetry || canSendAgain || canShowInFolder) View.VISIBLE else View.GONE
-            if (canRetry || canSendAgain || canShowInFolder) {
+            val canRemove = !canCancel && session.files.isFinishedTransferSession()
+            more.visibility = if (canRetry || canSendAgain || canShowInFolder || canRemove) View.VISIBLE else View.GONE
+            if (canRetry || canSendAgain || canShowInFolder || canRemove) {
                 more.setOnClickListener { anchor ->
                     PopupMenu(anchor.context, anchor).apply {
                         if (canRetry) menu.add(0, MENU_RETRY_SESSION, 0, R.string.retry_transfer)
                         if (canShowInFolder) menu.add(0, MENU_SHOW_IN_FOLDER_SESSION, 1, R.string.show_in_folder)
                         if (canSendAgain) menu.add(0, MENU_SEND_AGAIN_SESSION, 2, R.string.send_again)
+                        if (canRemove) menu.add(0, MENU_REMOVE_SESSION, 3, R.string.remove_session)
                         setOnMenuItemClickListener { item: MenuItem ->
                             when (item.itemId) {
                                 MENU_RETRY_SESSION -> onRetrySession(session)
                                 MENU_SHOW_IN_FOLDER_SESSION -> onShowInFolderSession(session)
                                 MENU_SEND_AGAIN_SESSION -> onSendAgainSession(session)
+                                MENU_REMOVE_SESSION -> onRemoveSession(session)
                             }
                             true
                         }
@@ -379,6 +384,7 @@ class ActiveTransferAdapter(
         private const val MENU_RETRY_SESSION = 5
         private const val MENU_SEND_AGAIN_SESSION = 6
         private const val MENU_SHOW_IN_FOLDER_SESSION = 7
+        private const val MENU_REMOVE_SESSION = 8
 
         private fun formatBytes(bytes: Long): String = when {
             bytes < 1024 -> "$bytes B"

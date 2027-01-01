@@ -129,7 +129,7 @@ class MultiRecipientAndFileActionsInstrumentedTest {
                     service.clearDeviceSendStatuses()
                     service.clearFinishedTransferSessions()
                 }
-                assertFalse(tempFile.exists())
+                awaitFileDeleted(tempFile)
             }
         } finally {
             acceptingPeer.stop()
@@ -564,6 +564,16 @@ class MultiRecipientAndFileActionsInstrumentedTest {
             }
         }
         onView(matcher).check(matches(isDisplayed()))
+    }
+
+    private fun awaitFileDeleted(file: File) {
+        // Lease release (and temp-file deletion) runs on the background history worker.
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (!file.exists()) return
+            SystemClock.sleep(25L)
+        }
+        error("Timed out waiting for temp file to be deleted: $file")
     }
 
     private fun awaitStatus(service: TransferService, peerAlias: String, expected: Status) {
