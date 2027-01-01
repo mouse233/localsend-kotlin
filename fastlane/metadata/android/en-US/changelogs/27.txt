@@ -1,0 +1,5 @@
+- Choose how long to keep finished sessions in the Transfer center. The default is this run only.
+- Remove a session or clear all finished sessions while keeping received files and History entries.
+- Share received files from History.
+- Refresh discovery after network changes and improve folder navigation on removable storage and in Downloads.
+- Reduce APK size with R8 and retain compatibility with saved favorites.

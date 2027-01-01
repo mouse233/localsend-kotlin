@@ -1,5 +1,23 @@
 # Changelog
 
+## [v1.0.3] - 2027-01-01
+
+### Added
+
+- In **Settings → Keep transfer sessions**, choose how long to keep each session once it finishes: 1 hour, 1 day, 7 days, 30 days, or forever. The default is **This run only**. Switching back to it clears saved sessions.
+- Choose **Remove this session** to remove one finished session, or **Clear finished sessions** to remove them all. Both actions keep active and queued transfers, received files, and entries in **History**. Deleting a History entry also keeps its Transfer center session.
+- Share a received file from its menu in **History**.
+
+### Fixed
+
+- Device discovery now refreshes when you join Wi-Fi or switch networks. If a file is being received, the app waits for it to finish before restarting discovery.
+- **Show in folder** opens the containing folder for more files on removable storage and in nested Downloads folders. If the file manager cannot open the folder, the app copies its path when available.
+
+### Changed
+
+- Release builds now use R8 to reduce APK size. The app uses kotlinx.serialization for LocalSend messages and saved favorites, including entries saved by earlier versions.
+- Debug builds install alongside the release app as **lkdebug** and use separate settings and data.
+
 ## [v1.0.2] - 2026-12-11
 
 ### Added

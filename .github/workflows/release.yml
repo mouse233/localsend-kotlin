@@ -92,7 +92,12 @@ jobs:
       - name: Extract release notes from CHANGELOG
         shell: bash
         run: |
-          awk -v heading="## [${GITHUB_REF_NAME}]" '
+          # An alpha and the final release can share the same commit and changelog.
+          notes_tag="$GITHUB_REF_NAME"
+          if [[ "$notes_tag" == *-alpha ]] && ! grep -Fq "## [$notes_tag]" CHANGELOG.md; then
+            notes_tag="${notes_tag%-alpha}"
+          fi
+          awk -v heading="## [$notes_tag]" '
             in_section && /^## \[/ { exit }
             index($0, heading) == 1 { in_section = 1; next }
             in_section {

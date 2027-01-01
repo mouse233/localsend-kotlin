@@ -58,8 +58,8 @@ android {
         applicationId = "io.github.mouse233.localsendkotlin"
         minSdk = 21
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.0.2"
+        versionCode = 27
+        versionName = "1.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
